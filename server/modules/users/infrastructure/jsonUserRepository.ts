@@ -14,11 +14,6 @@ interface UsersFile {
   users: IUserWithPassword[];
 }
 
-interface LegacyAuthRecord {
-  username: string;
-  passwordHash: string;
-}
-
 const writeJson = (filePath: string, value: unknown): void => {
   mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const temporary = `${filePath}.tmp`;
@@ -40,24 +35,6 @@ const readUsers = (filePath: string): IUserWithPassword[] | null => {
   }));
 };
 
-const readLegacyAdmin = (filePath: string): LegacyAuthRecord | null => {
-  if (!existsSync(filePath)) return null;
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(filePath, 'utf8'));
-    if (
-      typeof parsed === 'object' &&
-      parsed !== null &&
-      typeof (parsed as LegacyAuthRecord).username === 'string' &&
-      typeof (parsed as LegacyAuthRecord).passwordHash === 'string'
-    ) {
-      return parsed as LegacyAuthRecord;
-    }
-  } catch {
-    // Ignore a broken legacy file and fall back to the default admin.
-  }
-  return null;
-};
-
 const normalizeUsername = (username: string): string => username.trim().toLowerCase();
 
 export const createJsonUserRepository = ({
@@ -69,11 +46,10 @@ export const createJsonUserRepository = ({
   let users: IUserWithPassword[] = readUsers(filePath) ?? [];
 
   if (!users.length) {
-    const legacy = readLegacyAdmin(path.join(dataDirectory, 'auth.json'));
     const admin: IUserWithPassword = {
       id: 1,
-      username: normalizeUsername(legacy?.username ?? 'admin'),
-      passwordHash: legacy?.passwordHash ?? hashPassword('admin'),
+      username: 'admin',
+      passwordHash: hashPassword('admin'),
       role: 'admin',
       pages: null,
       mustChangePassword: true,

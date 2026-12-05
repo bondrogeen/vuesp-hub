@@ -13,18 +13,13 @@ export interface IDeviceConnectionRecord extends IDeviceRecord {
   password: string;
 }
 
-export interface IDeviceUiSession {
-  origin: string;
-  authorization: string;
-}
-
 export interface IDiscoveredDevice {
   command: 98;
   firmware: [number, number, number];
   deviceId: number;
   name: string;
   ip: string;
-  source?: 'legacy' | 'announce';
+  source: 'announce';
 }
 
 export interface IDeviceCreateInput {

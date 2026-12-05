@@ -3,7 +3,6 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { createHub } from '@server/app/host.ts';
-import { migrateLegacyAlisaData, migrateLegacyCameraData } from '@server/app/legacy.ts';
 import { createAuthService } from '@server/modules/auth/application/authService.ts';
 import { createJsonAccessRepository } from '@server/modules/access/infrastructure/jsonAccessRepository.ts';
 import { createDeviceRepository } from '@server/modules/devices/infrastructure/deviceRepository.ts';
@@ -64,14 +63,12 @@ export const main = async () => {
 
   const dataDirectory = path.resolve(values['data-dir'] ?? defaultDataDirectory());
   mkdirSync(dataDirectory, { recursive: true, mode: 0o700 });
-  migrateLegacyCameraData(dataDirectory);
 
   const secretKey = values['secret-key'] ?? process.env.VUESP_SECRET_KEY;
   const secretProvider = createAesSecretProvider({
     passphrase: secretKey,
     saltPath: path.join(dataDirectory, 'secret.salt'),
   });
-  migrateLegacyAlisaData(dataDirectory, secretProvider);
 
   let repositoryPromise: Promise<IDeviceRepository> | undefined;
   const devicesDatabase = path.join(dataDirectory, 'vuesp.sqlite');

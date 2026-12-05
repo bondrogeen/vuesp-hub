@@ -100,6 +100,7 @@
           </template>
         </AppNotification>
 
+        <div id="device-slot" class="empty:hidden flex justify-end px-4 pt-4 md:px-6"></div>
         <slot></slot>
       </div>
     </div>

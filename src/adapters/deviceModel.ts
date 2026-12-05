@@ -1,5 +1,4 @@
 import { app, safeStorage } from 'electron';
-import Store from 'electron-store';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 
@@ -7,20 +6,6 @@ import { createDeviceRepository } from '@server/modules/devices/infrastructure/d
 import { openWithRecoveryAsync } from '@server/shared/storage/recovery.ts';
 import { errorMessage } from '@root/shared/errors.ts';
 import type { ISecretProvider } from '@shared/secrets/secretProvider.ts';
-
-interface LegacyDevice {
-  id?: number;
-  deviceId?: number;
-  name?: string;
-  ip?: string;
-  firmware?: number[];
-  username?: string;
-  password?: string;
-}
-
-interface LegacyStore {
-  device: LegacyDevice[];
-}
 
 let repositoryPromise: ReturnType<typeof createDeviceRepository> | undefined;
 
@@ -41,26 +26,15 @@ export const secretProvider: ISecretProvider = {
 
 export const getDeviceModel = () => {
   if (!repositoryPromise) {
-    const legacyStore = new Store<LegacyStore>();
-    const legacyDevices = legacyStore.get('device', []);
     const databasePath = path.join(app.getPath('userData'), 'vuesp.sqlite');
     mkdirSync(path.dirname(databasePath), { recursive: true });
     repositoryPromise = openWithRecoveryAsync(
       databasePath,
-      () => createDeviceRepository({ databasePath, legacyDevices, secretProvider }),
+      () => createDeviceRepository({ databasePath, secretProvider }),
       (moved, error) => {
         console.warn(`Device registry was corrupted (${errorMessage(error)}); moved ${moved.join(', ')} aside`);
       },
-    ).then(model => {
-      if (Array.isArray(legacyDevices)) {
-        const addresses = legacyDevices.map(device => device?.ip);
-        const importedAddresses = new Set(model.getAll().map(device => device.ip));
-        if (addresses.every((ip, index) => ip && addresses.indexOf(ip) === index && importedAddresses.has(ip))) {
-          legacyStore.delete('device');
-        }
-      }
-      return model;
-    }).catch(error => {
+    ).catch(error => {
       repositoryPromise = undefined;
       throw error;
     });

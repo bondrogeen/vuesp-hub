@@ -13,7 +13,7 @@ import { attachVuespObjects } from '@server/modules/devices/application/vuespObj
 import { VuespActionTarget } from '@server/modules/devices/application/vuespActionTarget.ts';
 import { AdapterManager } from '@server/modules/adapters/application/adapterManager.ts';
 import { CompositeActionTarget } from '@server/modules/adapters/application/compositeActionTarget.ts';
-import { CONFIG_SECTIONS, createHubStoreModel } from '@server/shared/storage/hubStoreModel.ts';
+import { createHubStoreModel } from '@server/shared/storage/hubStoreModel.ts';
 import { AutomationEngine } from '@server/modules/automations/application/automationEngine.ts';
 import { ScriptRuntime } from '@core/application/scriptRuntime.ts';
 import { BackupService } from '@server/modules/backup/application/backupService.ts';
@@ -337,14 +337,6 @@ export const createHub = ({
       runRetention();
       historyRetentionTimer = setInterval(runRetention, 86_400_000);
       historyRetentionTimer.unref?.();
-    }
-    if (configStore) {
-      for (const section of CONFIG_SECTIONS) {
-        const existing = await configStore.list(section);
-        if (Object.keys(existing).length) continue;
-        const legacy = await storeModel(section).getAll();
-        for (const item of legacy) await configStore.set(section, String(item.id), item);
-      }
     }
     if (stateStore) {
       try {

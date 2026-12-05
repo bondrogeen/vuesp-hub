@@ -67,9 +67,6 @@ typings/
 # next.js build output
 .next
 
-# nuxt.js build output
-.nuxt
-
 # vuepress build output
 .vuepress/dist
 
@@ -104,3 +101,6 @@ docs/architecture/refactoring-roadmap-ru.md
 # Local-only files
 /AGENTS.md
 /.opencode/
+
+# Local OpenSpec workspace
+openspec/

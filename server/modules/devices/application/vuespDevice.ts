@@ -1,7 +1,6 @@
 import { EventEmitter } from 'node:events';
 import WebSocket from 'ws';
-import AxiosDigestAuth from '@mhoc/axios-digest-auth';
-import { parseLegacyDashboard } from '@server/modules/devices/domain/legacyDashboard.ts';
+import { parseDashboard } from '@server/modules/devices/domain/dashboard.ts';
 import { DeviceProtocol, type TProtocolEnums } from '@server/modules/devices/domain/protocols/deviceProtocol.ts';
 import type { TDeviceCommandPayload } from '@root/shared/device.ts';
 import { errorMessage } from '@root/shared/errors.ts';
@@ -53,21 +52,17 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 
 const createHttpClient = (username: string, password: string): HttpClient => {
-  const hasCredentials = Boolean(username || password);
-  const headers = hasCredentials ? { Authorization: basicAuthHeader(username, password) } : undefined;
-  const digestClient = new AxiosDigestAuth({ username, password });
+  const headers = username || password
+    ? { Authorization: basicAuthHeader(username, password) }
+    : undefined;
 
   return {
     async get({ url }) {
-      // New Vuesp firmware protects HTTP and WebSocket with HTTP Basic auth.
-      // Legacy devices may still answer only to digest auth, so retry with it.
+      // Vuesp 6.7 protects HTTP and WebSocket with HTTP Basic auth.
       const response = await globalThis.fetch(url, {
         ...(headers ? { headers } : {}),
         signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
       });
-      if (response.status === 401 && hasCredentials) {
-        return digestClient.request({ url, method: 'GET', timeout: HTTP_TIMEOUT_MS });
-      }
       if (!response.ok) throw new Error(`Request failed with status ${response.status}`);
 
       const text = await response.text();
@@ -244,17 +239,17 @@ class VuespDevice extends EventEmitter {
 
   async onList() {
     const customDashboard = await this.loadFile(`http://${this.#ip}/fs?file=/tmp/dashboard.json`);
-    let dashboard = parseLegacyDashboard(customDashboard?.data);
+    let dashboard = parseDashboard(customDashboard?.data);
 
     if (!dashboard) {
       const defaultConfig = await this.#loadDefaultConfig();
-      dashboard = parseLegacyDashboard(defaultConfig?.dashboard);
+      dashboard = parseDashboard(defaultConfig?.dashboard);
     }
 
     this.#list = dashboard ?? [];
     if (!dashboard) {
       this.#onEvent('compatibility-warning', {
-        reason: 'legacy-dashboard-unavailable',
+        reason: 'dashboard-unavailable',
         message: 'No valid JSON dashboard configuration was found; device dashboard is unavailable.',
       });
     }

@@ -71,7 +71,7 @@ const toAuthUser = (user: {
 
 /**
  * Local auth service backed by a users repository. The first run creates
- * admin/admin (or imports the legacy single-user auth.json) as an administrator.
+ * admin/admin as an administrator.
  */
 export const createAuthService = ({
   dataDirectory,

@@ -15,16 +15,6 @@ import { errorMessage } from '@root/shared/errors.ts';
 type SqliteInputValue = null | number | bigint | string | NodeJS.ArrayBufferView;
 type SqliteOutputValue = null | number | bigint | string | NodeJS.NonSharedUint8Array;
 
-interface LegacyDevice {
-  id?: unknown;
-  deviceId?: unknown;
-  name?: unknown;
-  ip?: unknown;
-  firmware?: unknown;
-  username?: unknown;
-  password?: unknown;
-}
-
 const parseFirmware = (value: string): number[] => {
   try {
     const firmware = JSON.parse(value);
@@ -68,11 +58,9 @@ export interface IDeviceRepository {
 
 export const createDeviceRepository = async ({
   databasePath,
-  legacyDevices = [],
   secretProvider,
 }: {
   databasePath: string;
-  legacyDevices?: LegacyDevice[];
   secretProvider: ISecretProvider;
 }): Promise<IDeviceRepository> => {
   if (!databasePath) throw new TypeError('databasePath is required');
@@ -95,90 +83,34 @@ export const createDeviceRepository = async ({
   const run = (sql: string, params: SqliteInputValue[] = []) => database.prepare(sql).run(...params).lastInsertRowid;
 
   const currentVersion = Number(database.prepare('PRAGMA user_version').get()?.user_version ?? 0);
-  const latestVersion = 3;
+  const latestVersion = 1;
   if (!Number.isInteger(currentVersion) || currentVersion < 0 || currentVersion > latestVersion) {
     database.close();
-    throw new Error(`Unsupported device database schema version: ${currentVersion}`);
+    throw new Error(`Unsupported device database schema version: ${currentVersion}. Remove the hub data directory to start from scratch.`);
   }
 
-  database.exec('BEGIN');
-  try {
-    if (currentVersion < 1) {
-      database.exec(`
-        CREATE TABLE IF NOT EXISTS devices (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          uuid TEXT NOT NULL UNIQUE,
-          device_id INTEGER NOT NULL,
-          name TEXT NOT NULL,
-          ip TEXT NOT NULL UNIQUE,
-          firmware TEXT NOT NULL DEFAULT '[]',
-          username TEXT NOT NULL DEFAULT '',
-          password TEXT,
-          added_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS migrations (
-          name TEXT PRIMARY KEY,
-          applied_at TEXT NOT NULL
-        );
-        PRAGMA user_version = 1;
-      `);
+  if (currentVersion < 1) {
+    const existing = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'devices'").get();
+    if (existing) {
+      database.close();
+      throw new Error('Unsupported device database schema: unversioned devices table. Remove the hub data directory to start from scratch.');
     }
-
-    if (currentVersion < 2) {
-      const migration = rows('SELECT name FROM migrations WHERE name = ?', ['electron-store-devices-v1']);
-      if (!migration.length) {
-        for (const device of Array.isArray(legacyDevices) ? legacyDevices : []) {
-          if (typeof device?.ip !== 'string' || isIP(device.ip) === 0) continue;
-          const password = device.password ? secretProvider.encrypt(String(device.password)) : null;
-          run(`
-            INSERT OR IGNORE INTO devices (id, uuid, device_id, name, ip, firmware, username, password, added_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `, [
-            Number.isSafeInteger(Number(device.id)) && Number(device.id) > 0 ? Number(device.id) : null,
-            randomUUID(),
-            Number.isSafeInteger(Number(device.deviceId)) ? Number(device.deviceId) : 0,
-            String(device.name || device.ip).trim().slice(0, 64),
-            device.ip,
-            JSON.stringify(Array.isArray(device.firmware) ? device.firmware : []),
-            String(device.username || ''),
-            password,
-            new Date().toISOString(),
-          ]);
-        }
-        run('INSERT INTO migrations (name, applied_at) VALUES (?, ?)', ['electron-store-devices-v1', new Date().toISOString()]);
-      }
-      database.exec('PRAGMA user_version = 2');
-    }
-    if (currentVersion < 3) {
-      // Rebuild the table so `ip` is unique only among active devices: a
-      // soft-deleted device keeps its address in the trash while the address
-      // can be registered again.
-      database.exec(`
-        ALTER TABLE devices RENAME TO devices_v2;
-        CREATE TABLE devices (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          uuid TEXT NOT NULL UNIQUE,
-          device_id INTEGER NOT NULL,
-          name TEXT NOT NULL,
-          ip TEXT NOT NULL,
-          firmware TEXT NOT NULL DEFAULT '[]',
-          username TEXT NOT NULL DEFAULT '',
-          password TEXT,
-          added_at TEXT NOT NULL,
-          deleted_at TEXT
-        );
-        INSERT INTO devices (id, uuid, device_id, name, ip, firmware, username, password, added_at)
-          SELECT id, uuid, device_id, name, ip, firmware, username, password, added_at FROM devices_v2;
-        DROP TABLE devices_v2;
-        CREATE UNIQUE INDEX devices_ip_active ON devices(ip) WHERE deleted_at IS NULL;
-        PRAGMA user_version = 3;
-      `);
-    }
-    database.exec('COMMIT');
-  } catch (error) {
-    database.exec('ROLLBACK');
-    database.close();
-    throw error;
+    database.exec(`
+      CREATE TABLE devices (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        uuid TEXT NOT NULL UNIQUE,
+        device_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        ip TEXT NOT NULL,
+        firmware TEXT NOT NULL DEFAULT '[]',
+        username TEXT NOT NULL DEFAULT '',
+        password TEXT,
+        added_at TEXT NOT NULL,
+        deleted_at TEXT
+      );
+      CREATE UNIQUE INDEX devices_ip_active ON devices(ip) WHERE deleted_at IS NULL;
+      PRAGMA user_version = 1;
+    `);
   }
 
   const withCredentials = (row: Record<string, SqliteOutputValue>): IDeviceConnectionRecord => {

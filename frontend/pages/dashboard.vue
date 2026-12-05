@@ -7,120 +7,28 @@
       <p class="mt-2 text-sm text-gray-dark-25 dark:text-gray-main">{{ t('dashboard.subtitle') }}</p>
     </div>
 
-    <VCard v-if="!sections.length" :title="t('dashboard.devices')" hover>
+    <VCard v-if="!list.length" :title="t('dashboard.devices')" hover>
       <p class="text-gray-dark-25 dark:text-gray-main">{{ t('dashboard.empty') }}</p>
     </VCard>
 
     <template v-else>
-      <section v-for="device in sections" :key="device.ip" class="mb-8 last:mb-0">
-        <header class="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div class="flex min-w-0 items-center gap-3">
-            <h2 class="truncate text-lg font-semibold text-gray-dark-40 dark:text-white">{{ device.name || device.ip }}</h2>
-
-            <span class="glass-inset inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium text-gray-dark-25 dark:text-gray-light-10">
-              <span class="h-2 w-2 rounded-full" :class="statusColor(device.online)"></span>
-              {{ statusLabel(device.online) }}
-            </span>
-          </div>
-
-          <span class="text-xs text-gray-dark-25 dark:text-gray-main">{{ device.ip }}</span>
-        </header>
-
-        <div v-if="device.items.length" class="grid grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-4">
-          <component
-            :is="getComponent(tile.type)"
-            v-for="(tile, index) in device.items"
-            :key="`${tile.id}:${index}`"
-            v-bind="tileProps(tile)"
-            @setState="onSetState(device, tile, $event)"
-          >
-            <template #icon="{ icon }">
-              <VIcon :name="tileViewIcon(icon)" class="size-full" />
-            </template>
-          </component>
-        </div>
-
-        <p v-else class="text-sm text-gray-dark-25 dark:text-gray-main">{{ t('dashboard.noTiles') }}</p>
-      </section>
+      <DeviceDashboard v-for="device in list" :key="device.ip" :device="device" />
     </template>
   </main>
 </template>
 
 <script setup lang="ts">
-import type { Component } from 'vue';
-
-import { computed, onMounted, watch } from 'vue';
+import { onMounted, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useI18n } from 'vue-i18n';
-import { BlockBreadcrumb as VBreadcrumb, CardButton, CardDate, CardDimmer, CardInfo, CardInput, CardList, VCard, VIcon } from 'vuesp-components/components';
-import type { IDashboardItem, IResolvedDashboardItem } from 'vuesp-dashboard-core';
+import { BlockBreadcrumb as VBreadcrumb, VCard } from 'vuesp-components/components';
 
+import DeviceDashboard from '@/components/device/DeviceDashboard.vue';
 import { useWebSocketStore } from '@/stores/WebSocketStore';
-import type { TDeviceMain } from '@/stores/WebSocketStore';
-import type { IDeviceListItem } from '@/types';
-import { buildTileCommands, resolveTiles, tileViewIcon } from '../../shared/dashboardTiles.ts';
-import { isRecordValue } from '../../shared/device.ts';
 
 const { t } = useI18n();
-const webSocketStore = useWebSocketStore();
-const { list, mains, serviceRunning } = storeToRefs(webSocketStore);
-
-const cards: Record<string, Component> = {
-  button: CardButton,
-  date: CardDate,
-  dimmer: CardDimmer,
-  info: CardInfo,
-  input: CardInput,
-  list: CardList,
-};
-
-const getComponent = (type?: string): Component => cards[type ?? 'info'] ?? CardInfo;
-
-// The tile id is only a key; passing it through would duplicate DOM ids across devices.
-const tileProps = (tile: IResolvedDashboardItem): Omit<IResolvedDashboardItem, 'id'> => {
-  const { id: _id, ...rest } = tile;
-  return rest;
-};
-
-const statusColor = (online: boolean | null): string => {
-  if (online === null) return 'bg-gray-main';
-  return online ? 'bg-emerald-500' : 'bg-red-500';
-};
-
-const statusLabel = (online: boolean | null): string => {
-  if (online === null) return t('common.waitingForStatus');
-  return online ? t('common.online') : t('common.offline');
-};
-
-const mainFor = (device: IDeviceListItem): TDeviceMain => mains.value[device.ip] ?? { ports: {}, dallas: {}, slots: {} };
-
-const isOnline = (main: TDeviceMain): boolean | null => {
-  const ping = isRecordValue(main.ping) ? main.ping : undefined;
-  const delta = typeof ping?.delta === 'number' ? ping.delta : null;
-  return delta === null ? null : delta <= 5000;
-};
-
-const sections = computed(() =>
-  list.value.map(device => {
-    const main = mainFor(device);
-    return {
-      ip: device.ip,
-      name: device.name,
-      online: isOnline(main),
-      enums: device.enums,
-      items: resolveTiles(device.list ?? [], main, device.enums),
-    };
-  }),
-);
-
-
-const onSetState = (device: IDeviceListItem, item: IDashboardItem, value: unknown): void => {
-  for (const command of buildTileCommands(item, value, mainFor(device), device.enums)) {
-    webSocketStore.sendDevice({ ip: device.ip, comm: command.comm, data: command.data }, ack => {
-      if (ack.status !== 'success') console.warn(`Device command ${command.comm} failed for ${device.ip}: ${ack.message ?? ack.status}`);
-    });
-  }
-};
+const store = useWebSocketStore();
+const { list, serviceRunning } = storeToRefs(store);
 
 const hasTiles = (): boolean => list.value.some(device => (device.list?.length ?? 0) > 0);
 
@@ -133,7 +41,7 @@ const refreshTiles = async (): Promise<void> => {
   // arrive before their dashboard configurations are loaded.
   for (let attempt = 0; attempt < 6; attempt += 1) {
     try {
-      await webSocketStore.getList();
+      await store.getList();
     } catch {
       // The store reports the error; the page still renders the empty state.
     }
@@ -144,9 +52,9 @@ const refreshTiles = async (): Promise<void> => {
 
 const requestState = (): void => {
   if (!serviceRunning.value) return;
-  webSocketStore.sendDeviceAll({ comm: 'INFO' });
-  webSocketStore.sendDeviceAll({ comm: 'DEVICE' });
-  webSocketStore.sendDeviceAll({ comm: 'PORT', data: { gpio: 0, command: 3 } });
+  store.sendDeviceAll({ comm: 'INFO' });
+  store.sendDeviceAll({ comm: 'DEVICE' });
+  store.sendDeviceAll({ comm: 'PORT', data: { gpio: 0, command: 3 } });
 };
 
 onMounted(() => {

@@ -1,4 +1,4 @@
-export interface ILegacyDashboardItem {
+export interface IDeviceDashboardItem {
   id: string;
   name: string;
   type: string;
@@ -27,9 +27,9 @@ const isPath = (value: unknown): value is string =>
 const optionalNumber = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 
-const sanitizeOptions = (value: unknown): ILegacyDashboardItem['opts'] | undefined => {
+const sanitizeOptions = (value: unknown): IDeviceDashboardItem['opts'] | undefined => {
   if (!isRecord(value)) return undefined;
-  const opts: NonNullable<ILegacyDashboardItem['opts']> = {};
+  const opts: NonNullable<IDeviceDashboardItem['opts']> = {};
 
   for (const key of ['disabled', 'min', 'max', 'step'] as const) {
     const number = optionalNumber(value[key]);
@@ -47,7 +47,7 @@ const sanitizeOptions = (value: unknown): ILegacyDashboardItem['opts'] | undefin
   return opts;
 };
 
-const sanitizeItem = (value: unknown): ILegacyDashboardItem | null => {
+const sanitizeItem = (value: unknown): IDeviceDashboardItem | null => {
   if (!isRecord(value)) return null;
   const { id, name, type, icon, args, set, get, getTo } = value;
   if (
@@ -82,7 +82,7 @@ const sanitizeItem = (value: unknown): ILegacyDashboardItem | null => {
   };
 };
 
-export const parseLegacyDashboard = (value: unknown): ILegacyDashboardItem[] | null => {
+export const parseDashboard = (value: unknown): IDeviceDashboardItem[] | null => {
   if (typeof value === 'string') {
     if (value.length > 256_000) return null;
     try {
@@ -96,7 +96,7 @@ export const parseLegacyDashboard = (value: unknown): ILegacyDashboardItem[] | n
   const entries = Array.isArray(value) ? value : isRecord(value) ? value.dashboard : null;
   if (!Array.isArray(entries) || entries.length > 100) return null;
 
-  const items: ILegacyDashboardItem[] = [];
+  const items: IDeviceDashboardItem[] = [];
   const ids = new Set<string>();
   for (const entry of entries) {
     const item = sanitizeItem(entry);

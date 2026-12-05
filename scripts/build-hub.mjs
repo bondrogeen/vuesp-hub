@@ -62,9 +62,7 @@ const hubPackage = {
   },
   files: ['index.cjs', 'index.cjs.map', 'script-runner.cjs', 'module-runner.cjs', 'web', 'bin'],
   dependencies: {
-    '@mhoc/axios-digest-auth': rootPackage.dependencies['@mhoc/axios-digest-auth'],
     acorn: rootPackage.dependencies.acorn,
-    'c-struct-to-json': rootPackage.dependencies['c-struct-to-json'],
     express: rootPackage.dependencies.express,
     'ffmpeg-static': rootPackage.dependencies['ffmpeg-static'],
     serialport: rootPackage.dependencies.serialport,

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, rmdirSync, statSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, rmdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -39,18 +39,19 @@ test('persists device records and does not expose credentials in registry respon
   repository.close();
 });
 
-test('imports existing registry entries once and supports deletion', async () => {
-  const repository = await createRepository({
-    legacyDevices: [
-      { deviceId: 42, firmware: [1, 0, 0], ip: '192.0.2.21', name: 'Legacy', id: 8, password: 'legacy-secret' },
-    ],
+test('creates, soft-deletes, restores and purges a device', async () => {
+  const repository = await createRepository();
+
+  const device = repository.create({
+    deviceId: 42,
+    firmware: [1, 0, 0],
+    ip: '192.0.2.21',
+    name: 'A6',
+    password: 'device-secret',
   });
 
-  const [device] = repository.getAll();
-  assert.equal(device.id, 8);
   assert.equal(device.deviceId, 42);
-  assert.equal(device.name, 'Legacy');
-  assert.equal(repository.getById(device.id, { includeCredentials: true })!.password, 'legacy-secret');
+  assert.equal(repository.getById(device.id, { includeCredentials: true })!.password, 'device-secret');
   assert.equal(repository.delete(device.id)!.uuid, device.uuid);
   assert.deepEqual(repository.getAll(), []);
   assert.equal(repository.getAllDeleted().length, 1);
@@ -86,8 +87,8 @@ test('persists registry data across database reopen', async () => {
   }
 });
 
-test('opens an existing SQLite registry file without replacing its device UUID', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'vuesp-existing-registry-'));
+test('rejects an unversioned legacy database instead of migrating it', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'vuesp-unversioned-registry-'));
   const databasePath = join(directory, 'vuesp.sqlite');
   const legacyDatabase = new DatabaseSync(databasePath);
   legacyDatabase.exec(`
@@ -102,51 +103,14 @@ test('opens an existing SQLite registry file without replacing its device UUID',
       password TEXT,
       added_at TEXT NOT NULL
     );
-    CREATE TABLE migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL);
   `);
-  legacyDatabase.prepare(`
-    INSERT INTO devices (uuid, device_id, name, ip, firmware, added_at)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).run('saved-hub-uuid', 17, 'Existing', '192.0.2.24', '[1,2,3]', '2025-01-01T00:00:00.000Z');
   legacyDatabase.close();
 
   try {
-    const repository = await createDeviceRepository({ databasePath, secretProvider });
-    assert.deepEqual(repository.getAll(), [{
-      id: 1,
-      uuid: 'saved-hub-uuid',
-      deviceId: 17,
-      name: 'Existing',
-      ip: '192.0.2.24',
-      firmware: [1, 2, 3],
-      addedAt: '2025-01-01T00:00:00.000Z',
-    }]);
-    repository.close();
-    assert.equal(readFileSync(databasePath).subarray(0, 15).toString(), 'SQLite format 3');
-  } finally {
-    rmSync(databasePath, { force: true });
-    rmdirSync(directory);
-  }
-});
-
-test('does not re-import legacy devices after the one-time migration', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'vuesp-device-migration-'));
-  const databasePath = join(directory, 'devices.sqlite');
-  try {
-    const first = await createDeviceRepository({
-      databasePath,
-      secretProvider,
-      legacyDevices: [{ deviceId: 1, ip: '192.0.2.25', name: 'Imported' }],
-    });
-    first.close();
-
-    const second = await createDeviceRepository({
-      databasePath,
-      secretProvider,
-      legacyDevices: [{ deviceId: 2, ip: '192.0.2.26', name: 'Should not import' }],
-    });
-    assert.deepEqual(second.getAll().map(device => device.name), ['Imported']);
-    second.close();
+    await assert.rejects(
+      createDeviceRepository({ databasePath, secretProvider }),
+      /Unsupported device database schema: unversioned devices table/,
+    );
   } finally {
     rmSync(databasePath, { force: true });
     rmdirSync(directory);
@@ -165,47 +129,17 @@ test('rejects invalid addresses and duplicate registrations', async () => {
   repository.close();
 });
 
-test('database schema migrations are atomic when secure credential import fails', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'vuesp-failed-migration-'));
-  const databasePath = join(directory, 'devices.sqlite');
-  try {
-    await assert.rejects(
-      createDeviceRepository({
-        databasePath,
-        legacyDevices: [{
-          ip: '192.0.2.27',
-          name: 'Legacy',
-          password: 'legacy-secret',
-        }],
-        secretProvider: {
-          encrypt: () => { throw new Error('keyring unavailable'); },
-          decrypt: (value: string) => value,
-        },
-      }),
-      /keyring unavailable/,
-    );
-
-    const database = new DatabaseSync(databasePath);
-    assert.equal(Number(database.prepare('PRAGMA user_version').get()?.user_version), 0);
-    assert.equal(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'devices'").get(), undefined);
-    database.close();
-  } finally {
-    rmSync(databasePath, { force: true });
-    rmdirSync(directory);
-  }
-});
-
 test('rejects database schema versions newer than the application supports', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'vuesp-newer-schema-'));
   const databasePath = join(directory, 'devices.sqlite');
   const database = new DatabaseSync(databasePath);
-  database.exec('PRAGMA user_version = 4');
+  database.exec('PRAGMA user_version = 2');
   database.close();
 
   try {
     await assert.rejects(
       createDeviceRepository({ databasePath, secretProvider }),
-      /Unsupported device database schema version: 4/,
+      /Unsupported device database schema version: 2/,
     );
   } finally {
     rmSync(databasePath, { force: true });

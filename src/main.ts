@@ -5,7 +5,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createHub } from '@server/app/host.ts';
-import { migrateLegacyAlisaData, migrateLegacyCameraData } from '@server/app/legacy.ts';
 import { createAuthService } from '@server/modules/auth/application/authService.ts';
 import { createJsonAccessRepository } from '@server/modules/access/infrastructure/jsonAccessRepository.ts';
 import { closeDeviceModel, getDeviceModel, secretProvider } from './adapters/deviceModel.ts';
@@ -17,8 +16,6 @@ const buildDirectory = path.join(app.isPackaged ? `${appPath}.unpacked` : appPat
 const scriptRunnerPath = path.join(buildDirectory, 'script-runner.cjs');
 
 const dataDirectory = app.getPath('userData');
-migrateLegacyCameraData(dataDirectory);
-migrateLegacyAlisaData(dataDirectory, secretProvider);
 const cloudUrl = process.env.VUESP_CLOUD_URL?.trim();
 const cloudToken = process.env.VUESP_CLOUD_TOKEN?.trim();
 

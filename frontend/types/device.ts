@@ -8,7 +8,6 @@ export type {
   IDeviceCreateInput,
   IDeviceEventPayload,
   IDeviceRecord,
-  IDeviceUiSession,
   IDeviceUpdateInput,
   IDiscoveredDevice,
   TTargetedDeviceCommand,

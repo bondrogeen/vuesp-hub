@@ -1,7 +1,8 @@
-import { Router } from 'express';
+import { Router, raw } from 'express';
 import { scanDevices } from './vuespController.ts';
-import type { IDeviceUiSession, IDiscoveredDevice } from '@root/shared/device.ts';
+import type { IDiscoveredDevice } from '@root/shared/device.ts';
 import type { IDeviceRepository } from '@server/modules/devices/infrastructure/deviceRepository.ts';
+import { proxyDeviceHttp } from '@server/modules/devices/application/deviceHttpProxy.ts';
 import { sendApiError, sendApiFailure } from '@shared/http/apiResponse.ts';
 
 const parseDeviceRecordId = (value: string): number => {
@@ -50,22 +51,44 @@ export const createVuespRouter = (getDeviceModel: () => Promise<IDeviceRepositor
     }
   });
 
-  router.get('/:id/ui/', async (req, res) => {
+  router.all('/:id/http/*url', raw({ type: 'multipart/form-data', limit: '20mb' }), async (req, res) => {
     try {
       const id = parseDeviceRecordId(req.params.id);
       const model = await getDeviceModel();
       const device = model.getById(id, { includeCredentials: true });
       if (!device) return res.status(404).json({ error: 'Device not found' });
 
-      const credentials = `${device.username}:${device.password}`;
-      const authorization = device.username || device.password
-        ? `Basic ${Buffer.from(credentials).toString('base64')}`
-        : '';
       const host = device.ip.includes(':') ? `[${device.ip}]` : device.ip;
-      const session: IDeviceUiSession = { origin: `http://${host}`, authorization };
-      return res.json(session);
+      const path = `/${[req.params.url].flat().join('/')}`;
+      const queryParams = new URLSearchParams();
+      for (const [name, value] of Object.entries(req.query)) {
+        for (const item of Array.isArray(value) ? value : [value]) {
+          if (item !== undefined) queryParams.append(name, String(item));
+        }
+      }
+      const query = queryParams.toString();
+      const contentType = typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : undefined;
+      const result = await proxyDeviceHttp(
+        {
+          origin: `http://${host}`,
+          username: device.username,
+          password: device.password,
+        },
+        {
+          method: req.method,
+          path,
+          ...(query ? { query } : {}),
+          ...(req.body === undefined ? {} : { body: req.body }),
+          ...(contentType ? { contentType } : {}),
+        },
+      );
+
+      res.status(result.status);
+      for (const [name, value] of Object.entries(result.headers)) res.setHeader(name, value);
+      return res.send(result.body);
     } catch (error) {
-      return sendDeviceFailure(res, error);
+      if (error instanceof TypeError) return sendApiError(res, 400, error.message);
+      return sendApiError(res, 502, 'Device HTTP request failed');
     }
   });
 

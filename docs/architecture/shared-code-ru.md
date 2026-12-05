@@ -5,6 +5,10 @@
 `vuesp-components` / `vuesp-dashboard-core`, протокол — в `vuesp-struct`, а
 server/Electron-часть hub остаётся в репозитории `vuesp-hub`.
 
+Актуальное состояние на 2026-12: hub использует `vuesp-components@6.3.4`,
+все страницы устройства нативные, `c-struct-to-json` и `@mhoc/axios-digest-auth` из hub удалены.
+Подробности — в [actualization-2026-12-ru.md](./actualization-2026-12-ru.md).
+
 ## Общие пакеты
 
 | Пакет | Роль |
@@ -12,7 +16,9 @@ server/Electron-часть hub остаётся в репозитории `vuesp
 | `vuesp-components` | UI-кит, app shell, dashboard cards, script editor, helpers, validate, composables |
 | `vuesp-dashboard-core` | framework-agnostic dashboard resolution и построение команд |
 | `vuesp-struct` | бинарный codec по `struct`-описанию |
-| `c-struct-to-json` | низкоуровневый struct codec (через `vuesp-struct` и discovery hub) |
+| `vuesp-components/device` | общие страницы устройства: GPIO, serial, storage, settings, Modbus |
+| `vuesp-components/script` | общий `BytecodeEditor` и helpers |
+| `vuesp-components/script/core` | компилятор/декомпилятор байткода с host-provided manifest |
 
 ## Что уже можно переиспользовать в `vuesp-hub`
 

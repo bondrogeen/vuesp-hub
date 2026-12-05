@@ -24,7 +24,6 @@ import { createModuleProxyRouter } from '@server/modules/modules/api/moduleProxy
 import { MODULE_FRAME_CSP, MODULE_FRAME_HTML, MODULE_FRAME_PATH } from '@server/module-host/frame.ts';
 import { createRouter } from './router.ts';
 import type { ICloudService } from '@server/modules/cloud/application/cloudService.ts';
-import proxy from '@server/modules/proxy/proxy.ts';
 import type { IDeviceRepository } from '@server/modules/devices/infrastructure/deviceRepository.ts';
 import type { TStoreModelFactory } from '@shared/stores/types.ts';
 import type { IAccessRepository } from '@server/modules/access/infrastructure/jsonAccessRepository.ts';
@@ -223,23 +222,17 @@ export const server = ({
       app.use('/api/v1/auth', createAuthRouter(auth));
       if (access) app.use('/api/v1/access', sessionGuard, createAccessRouter(access, auth));
       app.use('/api/v1', sessionGuard, apiRouter);
-      app.use('/proxy', sessionGuard, proxy);
     } else {
       app.use('/api/v1', apiRouter);
-      app.use('/proxy', proxy);
     }
 
     app.use('/api', (_request: Request, response: Response) => {
       response.status(404).json({ error: 'Not found' });
     });
 
-    app.use('/proxy', (_request: Request, response: Response) => {
-      response.status(404).json({ error: 'Not found' });
-    });
-
     if (staticDirectory) {
       app.use((request, response, next) => {
-        if (request.method !== 'GET' || request.path.startsWith('/api/') || request.path.startsWith('/proxy') || request.path.startsWith('/ws/')) {
+        if (request.method !== 'GET' || request.path.startsWith('/api/') || request.path.startsWith('/ws/')) {
           return next();
         }
         response.sendFile('index.html', { root: staticDirectory }, error => {

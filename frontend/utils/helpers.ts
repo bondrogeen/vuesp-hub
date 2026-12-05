@@ -12,13 +12,7 @@ export const localSet = (name: string, data: unknown) => {
   localStorage.setItem(name, typeof data === 'string' ? data : jsonString(data));
 };
 
-export const sendFrameMessage = (data: unknown, targetOrigin: string = '*') => {
-  const iframe = document.querySelector<HTMLIFrameElement>('iframe');
-  iframe?.contentWindow?.postMessage(data, targetOrigin);
-};
-
 export const changeTheme = (value: string) => {
-  sendFrameMessage({ type: 'theme', value });
   applyTheme(value);
 };
 
