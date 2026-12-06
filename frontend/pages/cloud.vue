@@ -146,7 +146,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { BlockBreadcrumb as VBreadcrumb, VButton, VIcon } from 'vuesp-components/components';
 
-import type { ICloudTilesResult, IPublicDashboardTile } from '../../shared/dashboardTiles.ts';
+import type { ICloudTilesResult, IPublicDashboardTile } from '@root/shared/dashboardTiles.ts';
 import { api } from '@/utils/helpers.ts';
 
 interface ICloudStatus {

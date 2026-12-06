@@ -4,9 +4,9 @@ export type {
   IModuleSummary,
   IModuleWebSummary as IModuleWebInfo,
   TModuleStatus,
-} from '../../shared/module.ts';
+} from '@root/shared/module.ts';
 
-import type { IModuleGroup } from '../../shared/module.ts';
+import type { IModuleGroup } from '@root/shared/module.ts';
 
 export interface ICatalogModule {
   id: string;

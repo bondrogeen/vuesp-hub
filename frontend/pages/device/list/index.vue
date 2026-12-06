@@ -110,7 +110,7 @@
                     </VButton>
                   </template>
 
-                  <VList :list="getListMenu()" @click="onMenu($event, item)" />
+                  <VList :items="getListMenu()" @click="onMenu($event, item)" />
                 </VDropdown>
               </div>
             </template>

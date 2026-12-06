@@ -1,6 +1,6 @@
 import type { IDashboardItem } from 'vuesp-dashboard-core';
 
-import type { IDeviceCreateInput, IDeviceRecord } from '../../shared/device.ts';
+import type { IDeviceCreateInput, IDeviceRecord } from '@root/shared/device.ts';
 
 export type {
   IDeviceCommand,
@@ -11,7 +11,7 @@ export type {
   IDeviceUpdateInput,
   IDiscoveredDevice,
   TTargetedDeviceCommand,
-} from '../../shared/device.ts';
+} from '@root/shared/device.ts';
 
 export interface IDeviceMenuItem {
   name: string;

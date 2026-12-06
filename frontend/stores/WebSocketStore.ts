@@ -10,9 +10,9 @@ import type {
   IObjectEntity,
   TTargetedDeviceCommand,
 } from '@/types';
-import { isDeviceEventPayload, isRecordValue } from '../../shared/device.ts';
-import { isServiceStatusPayload } from '../../shared/socket.ts';
-import type { TDeviceSocketAcknowledgement } from '../../shared/socket.ts';
+import { isDeviceEventPayload, isRecordValue } from '@root/shared/device.ts';
+import { isServiceStatusPayload } from '@root/shared/socket.ts';
+import type { TDeviceSocketAcknowledgement } from '@root/shared/socket.ts';
 import { clearSession } from '@/utils/auth.ts';
 import { translate } from '@/i18n/index.ts';
 

@@ -42,8 +42,8 @@ import type { IDashboardItem, IResolvedDashboardItem } from 'vuesp-dashboard-cor
 import { useWebSocketStore } from '@/stores/WebSocketStore';
 import type { TDeviceMain } from '@/stores/WebSocketStore';
 import type { IDeviceListItem } from '@/types';
-import { buildTileCommands, resolveTiles, tileViewIcon } from '../../../shared/dashboardTiles.ts';
-import { isRecordValue } from '../../../shared/device.ts';
+import { buildTileCommands, resolveTiles, tileViewIcon } from '@root/shared/dashboardTiles.ts';
+import { isRecordValue } from '@root/shared/device.ts';
 
 const props = defineProps<{ device: IDeviceListItem }>();
 

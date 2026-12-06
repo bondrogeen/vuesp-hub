@@ -59,6 +59,9 @@ const MODULE_PERMISSIONS = new Set([
   'storage:scoped',
   'auth:verify',
   'network',
+  'files',
+  'media',
+  'secrets',
   'filesystem:scoped',
   'events:emit',
 ]);
