@@ -10,7 +10,7 @@ export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'SAMEORIGIN',
   'Referrer-Policy': 'same-origin',
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Permissions-Policy': 'camera=(), microphone=(self), geolocation=()',
   // Kept in sync with the <meta http-equiv> policy in index.html, which is the
   // only policy available to the Electron build. `unsafe-inline`/`unsafe-eval`
   // are required by the Yandex Passport autofill SDK; drop them together with
