@@ -269,6 +269,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/voice/': RouteRecordInfo<
+      '/voice/',
+      '/voice',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
   }
 
   /**
@@ -549,6 +556,14 @@ declare module 'vue-router/auto-routes' {
     'frontend/pages/system/index.vue': {
       routes:
         | '/system/'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'frontend/pages/voice/index.vue': {
+      routes:
+        | '/voice/'
       views:
         | never
       pathParamNames:

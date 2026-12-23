@@ -31,6 +31,8 @@ import { createAccessRouter } from '@server/modules/access/api/accessRoutes.ts';
 import { socketDevice } from '@server/modules/devices/sockets/device.ts';
 import { socketSerial } from '@server/modules/serial/sockets/serial.ts';
 import { createMobileRouter } from '@server/modules/mobile/api/mobileRoutes.ts';
+import { createVoiceRouter } from '@server/modules/voice/routes.ts';
+import { attachVoiceWebSocket, type IVoiceWebSocketProxy } from '@server/modules/voice/wsProxy.ts';
 import type { TModuleHost } from '@server/module-host/moduleHost.ts';
 import type { TModuleCatalog } from '@server/modules/modules/application/moduleCatalog.ts';
 
@@ -95,6 +97,7 @@ export const server = ({
   let ioDevice: Server | undefined;
   let ioSerial: Server | undefined;
   let detachDeviceSocket: (() => void) | undefined;
+  let voiceProxy: IVoiceWebSocketProxy | undefined;
   let beaconSocket: ReturnType<typeof dgram.createSocket> | undefined;
   let beaconTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -156,7 +159,9 @@ export const server = ({
 
     httpServer = createServer(app);
     // Cross-origin WebSocket upgrades are not used by the hub itself.
-    const socketOptions = { cors: { origin: '*', methods: ['GET', 'POST'] }, destroyUpgrade: !moduleHost };
+    // Socket.IO must not destroy unrelated upgrade paths such as /ws/voice.
+    voiceProxy = attachVoiceWebSocket(httpServer, auth ? { auth } : {});
+    const socketOptions = { cors: { origin: '*', methods: ['GET', 'POST'] }, destroyUpgrade: false };
     ioDevice = new Server(httpServer, { path: '/ws/device/', ...socketOptions });
     ioSerial = new Server(httpServer, { path: '/ws/serial/', ...socketOptions });
 
@@ -165,29 +170,36 @@ export const server = ({
       ioSerial.use(socketAuth(auth));
     }
 
-    if (moduleHost) {
-      httpServer.on('upgrade', (request, socket, head) => {
-        const url = request.url ?? '/';
-        const pathname = url.split('?')[0] ?? '/';
-        if (!pathname.startsWith('/modules/')) {
-          // Socket.IO handles its own paths; anything else is not a valid
-          // upgrade and must not keep a socket open.
-          if (!pathname.startsWith('/ws/device/') && !pathname.startsWith('/ws/serial/')) socket.destroy();
+    httpServer.on('upgrade', (request, socket, head) => {
+      const url = request.url ?? '/';
+      const pathname = url.split('?')[0] ?? '/';
+      if (pathname.startsWith('/modules/')) {
+        if (!moduleHost) {
+          socket.destroy();
           return;
         }
-
-        void moduleHost.resolve(pathname).then(resolved => {
+        const host = moduleHost;
+        void host.resolve(pathname).then(resolved => {
           if (!resolved) {
             socket.destroy();
             return;
           }
-          moduleHost.upgrade(resolved.info.manifest.id, request, socket, head, resolved.base);
+          host.upgrade(resolved.info.manifest.id, request, socket, head, resolved.base);
         }).catch(error => {
           console.error('Module upgrade failed:', error);
           socket.destroy();
         });
-      });
-    }
+        return;
+      }
+      // Socket.IO and the voice proxy handle their own paths; anything else
+      // is not a valid upgrade and must not keep a socket open.
+      if (
+        !pathname.startsWith('/ws/device/')
+        && !pathname.startsWith('/ws/serial/')
+        && pathname !== '/ws/voice'
+        && pathname !== '/ws/voice/'
+      ) socket.destroy();
+    });
 
     if (moduleHost) {
       // Backward-compatible API alias while Alisa/Smart Home move to the Yandex module.
@@ -215,6 +227,10 @@ export const server = ({
     // Module UI proxy runs before the hub session check: module pages use a
     // short-lived token scoped to their own module id.
     if (moduleHost) app.use('/api/v1/modules', createModuleProxyRouter({ moduleHost, auth }));
+    // Voice MCP has its own Bearer token (or requires an explicit
+    // VUESP_VOICE_ALLOW_OPEN=1) and is called by the GigaEdge gateway, not by
+    // a browser session.
+    if (objects && actions) app.use('/api/v1/voice', createVoiceRouter({ objects, actions, storeModel }));
     if (auth) {
       // One guard chain for every authenticated surface: Origin check, session
       // (cookie or Bearer), then the password-change gate.
@@ -324,6 +340,8 @@ export const server = ({
     beaconSocket = undefined;
     detachDeviceSocket?.();
     detachDeviceSocket = undefined;
+    voiceProxy?.close();
+    voiceProxy = undefined;
 
     await Promise.all([closeSocketServer(ioDevice), closeSocketServer(ioSerial)]);
     ioDevice = undefined;

@@ -172,6 +172,8 @@ const moduleAvailable = (moduleId?: string): boolean =>
 
 const getMenu = computed(() => {
   const groups = createDeviceMenu(menus.value, t, registry.value);
+  const overview = groups.find(group => group.key === 'overview');
+  overview?.items.push({ name: t('voice.title'), icon: 'speaker' as const, path: '/voice/' });
 
   const moduleItems: IMenuItemType[] = [];
   const moduleGroups = new Map<string, { name: string; icon: IMenuItemType['icon']; order: number; children: IMenuChildType[] }>();

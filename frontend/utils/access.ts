@@ -12,6 +12,7 @@ export const ACCESS_PAGES = [
   { key: 'modbus', path: '/modbus', label: 'access.pages.modbus' },
   { key: 'cloud', path: '/cloud', label: 'access.pages.cloud' },
   { key: 'modules', path: '/modules', label: 'access.pages.modules' },
+  { key: 'voice', path: '/voice', label: 'access.pages.voice' },
   { key: 'profile', path: '/profile', label: 'access.pages.profile' },
 ] as const;
 
