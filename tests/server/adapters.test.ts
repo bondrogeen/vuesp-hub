@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { ObjectRegistry } from '@core/application/objectRegistry.ts';
 import { AdapterManager } from '@server/modules/adapters/application/adapterManager.ts';
-import type { IDeviceAdapter } from '@core/application/deviceAdapter.ts';
+import type { IAdapterEvent, IDeviceAdapter, IDeviceDescriptor } from '@core/application/deviceAdapter.ts';
 import { MqttAdapter, type IMqttTransport } from '@server/modules/adapters/application/mqttAdapter.ts';
 import { ModbusAdapter, type IModbusTransport } from '@server/modules/adapters/application/modbusAdapter.ts';
 
@@ -227,4 +227,125 @@ test('adapter manager maps writable, ack and constraints into registry entities'
   });
 
   await manager.stopAll();
+});
+
+const descriptor = (deviceId: string): IDeviceDescriptor => ({
+  deviceId,
+  name: `Phone ${deviceId}`,
+  protocol: 'phone',
+  ip: '192.0.2.60',
+  online: true,
+  entities: [{ key: 'battery', name: 'Battery', type: 'info', entityType: 'sensor', value: 80 }],
+});
+
+class MutableAdapter implements IDeviceAdapter {
+  readonly id = 'phone';
+  readonly protocol = 'phone';
+  readonly mode = 'push' as const;
+  devices: IDeviceDescriptor[];
+  private handler: ((event: IAdapterEvent) => void) | undefined;
+
+  constructor(devices: IDeviceDescriptor[]) {
+    this.devices = devices;
+  }
+
+  async start() {}
+  async stop() {}
+  async health() { return { status: 'ready' as const, updatedAt: Date.now() }; }
+  async listDevices() { return this.devices; }
+  async execute() { return { ok: true }; }
+  onEvent(handler: (event: IAdapterEvent) => void) {
+    this.handler = handler;
+    return () => {
+      if (this.handler === handler) this.handler = undefined;
+    };
+  }
+  notify(deviceId: string) {
+    this.handler?.({ type: 'device', deviceId, at: Date.now() });
+  }
+}
+
+const waitFor = async (check: () => boolean, label: string): Promise<void> => {
+  const started = Date.now();
+  while (!check()) {
+    if (Date.now() - started > 1000) throw new Error(`timed out waiting for ${label}`);
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+};
+
+test('adapter sync tags source and removes stale devices of that adapter only', async () => {
+  const registry = new ObjectRegistry();
+  registry.restore({
+    schemaVersion: 1,
+    savedAt: 1,
+    devices: [
+      {
+        deviceId: '1001',
+        source: 'adapter:phone',
+        name: 'Restored phone',
+        ip: '192.0.2.61',
+        online: false,
+        lastSeen: 1,
+        entities: [{
+          id: '1001/battery',
+          deviceId: '1001',
+          key: 'battery',
+          name: 'Battery',
+          type: 'info',
+          entityType: 'sensor',
+          available: false,
+          get: { value: 10, status: 'stale', updatedAt: 1, lastChanged: 1 },
+        }],
+      },
+      {
+        deviceId: 'uuid-vuesp',
+        source: 'vuesp',
+        name: 'Vuesp device',
+        ip: '192.0.2.1',
+        online: true,
+        lastSeen: 1,
+        entities: [],
+      },
+      {
+        deviceId: '1003',
+        source: 'adapter:other',
+        name: 'Other adapter phone',
+        ip: '192.0.2.62',
+        online: true,
+        lastSeen: 1,
+        entities: [],
+      },
+    ],
+  });
+
+  const adapter = new MutableAdapter([descriptor('1002')]);
+  const manager = new AdapterManager(registry);
+  manager.register(adapter);
+  try {
+    await manager.startAll();
+
+    assert.equal(registry.getDevice('1001'), null);
+    assert.equal(registry.getEntity('1001', 'battery'), null);
+    assert.equal(registry.getDevice('1002')?.source, 'adapter:phone');
+    assert.equal(registry.getEntity('1002', 'battery')?.get?.value, 80);
+    assert.equal(manager.assignments()['1002'], 'phone');
+    assert.equal(manager.assignments()['1001'], undefined);
+    assert.equal(registry.getDevice('uuid-vuesp')?.source, 'vuesp');
+    assert.equal(registry.getDevice('1003')?.source, 'adapter:other');
+
+    adapter.devices = [descriptor('1004')];
+    adapter.notify('1004');
+    await waitFor(
+      () => registry.getDevice('1004') !== null && registry.getDevice('1002') === null,
+      'adapter resync',
+    );
+
+    assert.equal(registry.getEntity('1002', 'battery'), null);
+    assert.equal(registry.getDevice('1004')?.source, 'adapter:phone');
+    assert.equal(registry.getEntity('1004', 'battery')?.get?.value, 80);
+    assert.equal(registry.getDevice('uuid-vuesp')?.source, 'vuesp');
+    assert.equal(registry.getDevice('1003')?.source, 'adapter:other');
+  } finally {
+    await manager.stopAll();
+  }
 });

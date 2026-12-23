@@ -268,7 +268,7 @@ export const createCloudService = ({
   const buildPublishedTiles = async (): Promise<Map<string, IPublicDashboardTile[]>> => {
     const selected = new Map<string, IPublicDashboardTile[]>();
     const list = readDeviceList();
-    const records = (await getDeviceModel()).getAll();
+    const records = (await getDeviceModel()).getAll().filter(device => device.protocol === 'vuesp');
 
     const allowed = Array.isArray(config?.publishedTiles) ? new Set(config.publishedTiles) : null;
     let remaining = MAX_PUBLISHED_TILES;
@@ -287,7 +287,7 @@ export const createCloudService = ({
 
   const listTiles = async (): Promise<ICloudTilesResult> => {
     const list = readDeviceList();
-    const records = (await getDeviceModel()).getAll();
+    const records = (await getDeviceModel()).getAll().filter(device => device.protocol === 'vuesp');
 
     const devices: ICloudTileGroup[] = records.map(record => ({
       deviceId: record.uuid,
@@ -363,7 +363,7 @@ export const createCloudService = ({
     }
 
     try {
-      const record = (await getDeviceModel()).getAll().find(device => device.uuid === deviceId);
+      const record = (await getDeviceModel()).getAll().find(device => device.protocol === 'vuesp' && device.uuid === deviceId);
       if (!record) return { ok: false, error: 'Unknown device' };
 
       const entry = readDeviceList().get(record.ip);

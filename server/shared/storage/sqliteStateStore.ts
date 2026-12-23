@@ -48,6 +48,7 @@ export class SqliteStateStore implements IStateStore {
       CREATE TABLE IF NOT EXISTS state_devices (
         device_id TEXT PRIMARY KEY,
         legacy_id INTEGER,
+        source TEXT,
         name TEXT NOT NULL,
         ip TEXT NOT NULL,
         online INTEGER NOT NULL,
@@ -60,6 +61,11 @@ export class SqliteStateStore implements IStateStore {
         PRIMARY KEY (device_id, entity_key)
       );
     `);
+
+    const columns = this.database.prepare('PRAGMA table_info(state_devices)').all() as TDbRow[];
+    if (!columns.some(column => asString(column.name) === 'source')) {
+      this.database.exec('ALTER TABLE state_devices ADD COLUMN source TEXT');
+    }
 
     const version = this.database.prepare('SELECT value FROM state_meta WHERE key = ?').get('schema_version') as TDbRow | undefined;
     if (version === undefined) {
@@ -93,9 +99,11 @@ export class SqliteStateStore implements IStateStore {
         }
       }
       const legacyId = typeof row.legacy_id === 'number' ? row.legacy_id : undefined;
+      const source = typeof row.source === 'string' && row.source ? row.source : undefined;
       return {
         deviceId,
         ...(legacyId === undefined ? {} : { legacyId }),
+        ...(source === undefined ? {} : { source }),
         name: asString(row.name),
         ip: asString(row.ip),
         online: asBoolean(row.online),
@@ -114,8 +122,8 @@ export class SqliteStateStore implements IStateStore {
     }
 
     const deviceStatement = this.database.prepare(`
-      INSERT INTO state_devices (device_id, legacy_id, name, ip, online, last_seen)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO state_devices (device_id, legacy_id, source, name, ip, online, last_seen)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `);
     const entityStatement = this.database.prepare(`
       INSERT INTO state_entities (device_id, entity_key, payload) VALUES (?, ?, ?)
@@ -128,6 +136,7 @@ export class SqliteStateStore implements IStateStore {
         deviceStatement.run(
           device.deviceId,
           device.legacyId ?? null,
+          device.source ?? null,
           device.name,
           device.ip,
           device.online ? 1 : 0,

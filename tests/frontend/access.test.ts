@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { canAccess, DEFAULT_ROLE_PAGES } from '@/utils/access.ts';
+import { ACCESS_PAGES, canAccess, DEFAULT_ROLE_PAGES } from '@/utils/access.ts';
 
 test('role page access uses one defaults table', () => {
   assert.ok(canAccess('admin', '/admin/users/', []));
-  assert.ok(canAccess('user', '/device/192.168.1.10/', DEFAULT_ROLE_PAGES.user));
+  assert.ok(canAccess('user', '/device/list/', DEFAULT_ROLE_PAGES.user));
   assert.ok(canAccess('viewer', '/dashboard/', DEFAULT_ROLE_PAGES.viewer));
   assert.equal(canAccess('viewer', '/modbus/', DEFAULT_ROLE_PAGES.viewer), false);
   assert.equal(canAccess('viewer', '/admin/users/', DEFAULT_ROLE_PAGES.viewer), false);
   assert.equal(canAccess('user', '/admin/users/', DEFAULT_ROLE_PAGES.user), false);
-  assert.equal(canAccess('viewer', '/device/raw/', DEFAULT_ROLE_PAGES.viewer), false);
+  assert.equal(ACCESS_PAGES.some(page => (page.key as string) === 'raw'), false);
   assert.equal(canAccess('viewer', '/panels/', DEFAULT_ROLE_PAGES.viewer), false);
   assert.equal(canAccess('viewer', '/areas/', DEFAULT_ROLE_PAGES.viewer), false);
   assert.ok(canAccess('user', '/panels/', DEFAULT_ROLE_PAGES.user));

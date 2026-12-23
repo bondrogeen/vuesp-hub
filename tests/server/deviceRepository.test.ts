@@ -31,11 +31,35 @@ test('persists device records and does not expose credentials in registry respon
 
   assert.equal(device.name, 'Living room');
   assert.equal(device.uuid.length, 36);
+  assert.equal(device.protocol, 'vuesp');
+  assert.equal(device.kind, 'esp');
+  assert.equal(device.port, 80);
+  assert.equal(device.deviceId, 1234);
   assert.deepEqual(device.firmware, [1, 2, 3]);
   assert.equal('password' in device, false);
   assert.equal('username' in device, false);
   assert.equal(repository.getById(device.id, { includeCredentials: true })!.password, 'secret');
   assert.equal(repository.getAll().length, 1);
+  repository.close();
+});
+
+test('persists custom kind and port and updates them', async () => {
+  const repository = await createRepository();
+
+  const device = repository.create({
+    deviceId: 7,
+    kind: 'android',
+    port: '8080',
+    ip: '192.0.2.24',
+    name: 'Android device',
+  });
+  assert.equal(device.kind, 'android');
+  assert.equal(device.port, 8080);
+
+  const updated = repository.update(device.id, { kind: 'esp', port: 8090 })!;
+  assert.equal(updated.kind, 'esp');
+  assert.equal(updated.port, 8090);
+  assert.equal(repository.getById(device.id)!.port, 8090);
   repository.close();
 });
 
@@ -87,33 +111,35 @@ test('persists registry data across database reopen', async () => {
   }
 });
 
-test('rejects an unversioned legacy database instead of migrating it', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'vuesp-unversioned-registry-'));
-  const databasePath = join(directory, 'vuesp.sqlite');
-  const legacyDatabase = new DatabaseSync(databasePath);
-  legacyDatabase.exec(`
+test('rejects an old database table without kind and port columns', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'vuesp-incompatible-registry-'));
+  const databasePath = join(directory, 'devices.sqlite');
+  const legacy = new DatabaseSync(databasePath);
+  legacy.exec(`
     CREATE TABLE devices (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       uuid TEXT NOT NULL UNIQUE,
+      protocol TEXT NOT NULL DEFAULT 'vuesp',
       device_id INTEGER NOT NULL,
+      device_key TEXT,
       name TEXT NOT NULL,
-      ip TEXT NOT NULL UNIQUE,
+      ip TEXT NOT NULL,
       firmware TEXT NOT NULL DEFAULT '[]',
       username TEXT NOT NULL DEFAULT '',
       password TEXT,
-      added_at TEXT NOT NULL
+      added_at TEXT NOT NULL,
+      deleted_at TEXT
     );
   `);
-  legacyDatabase.close();
+  legacy.close();
 
   try {
     await assert.rejects(
       createDeviceRepository({ databasePath, secretProvider }),
-      /Unsupported device database schema: unversioned devices table/,
+      /Unsupported device database schema: remove the hub data directory to start from scratch\./,
     );
   } finally {
-    rmSync(databasePath, { force: true });
-    rmdirSync(directory);
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 
@@ -129,22 +155,145 @@ test('rejects invalid addresses and duplicate registrations', async () => {
   repository.close();
 });
 
-test('rejects database schema versions newer than the application supports', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'vuesp-newer-schema-'));
-  const databasePath = join(directory, 'devices.sqlite');
-  const database = new DatabaseSync(databasePath);
-  database.exec('PRAGMA user_version = 2');
-  database.close();
+test('creates phone records with a raw 32-bit key and without secrets', async () => {
+  const repository = await createRepository();
 
-  try {
-    await assert.rejects(
-      createDeviceRepository({ databasePath, secretProvider }),
-      /Unsupported device database schema version: 2/,
+  const phone = repository.create({
+    protocol: 'phone',
+    deviceId: ' 1001 ',
+    ip: '192.0.2.80',
+    name: 'Pixel',
+    firmware: [1, 2, 3],
+    username: 'ignored',
+    password: 'ignored',
+  });
+
+  assert.equal(phone.protocol, 'phone');
+  assert.equal(phone.kind, 'phone');
+  assert.equal(phone.port, 8080);
+  assert.equal(phone.deviceId, '1001');
+  assert.equal(typeof phone.deviceId, 'string');
+  assert.equal(phone.name, 'Pixel');
+  assert.equal(phone.ip, '192.0.2.80');
+  assert.deepEqual(phone.firmware, []);
+  assert.equal('password' in phone, false);
+  assert.equal('username' in phone, false);
+
+  const withCredentials = repository.getById(phone.id, { includeCredentials: true })!;
+  assert.equal(withCredentials.username, '');
+  assert.equal(withCredentials.password, '');
+  assert.deepEqual(repository.getAll(), [phone]);
+
+  const numeric = repository.create({
+    protocol: 'phone',
+    deviceId: 1002,
+    ip: '192.0.2.81',
+    name: 'Second phone',
+  });
+  assert.equal(numeric.deviceId, '1002');
+  repository.close();
+});
+
+test('rejects duplicate phone IDs and invalid phone registrations', async () => {
+  const repository = await createRepository();
+  const phone = repository.create({
+    protocol: 'phone',
+    deviceId: '1001',
+    ip: '192.0.2.82',
+    name: 'Phone',
+  });
+
+  assert.throws(
+    () => repository.create({ protocol: 'phone', deviceId: '1001', ip: '192.0.2.83', name: 'Duplicate' }),
+    error =>
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'SQLITE_CONSTRAINT_UNIQUE' &&
+      /A phone with this ID is already registered/.test(error.message),
+  );
+
+  assert.throws(
+    () => repository.create({ protocol: 'phone', deviceId: 1001, ip: '192.0.2.83', name: 'Numeric duplicate' }),
+    error =>
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'SQLITE_CONSTRAINT_UNIQUE' &&
+      /A phone with this ID is already registered/.test(error.message),
+  );
+
+  assert.throws(
+    () => repository.create({ protocol: 'other', deviceId: 1, ip: '192.0.2.84', name: 'Bad protocol' }),
+    /Device protocol must be vuesp or phone/,
+  );
+
+  const invalidIds: unknown[] = [0, '0', -1, 1.5, 0xffffffff, '4294967295', 0x100000000, '4294967296', 'phone:1001', 'abc', ''];
+  for (const deviceId of invalidIds) {
+    assert.throws(
+      () => repository.create({ protocol: 'phone', deviceId, ip: '192.0.2.84', name: 'Bad id' }),
+      /Phone device ID must be an unsigned 32-bit integer/,
+      `expected phone deviceId ${String(deviceId)} to be rejected`
     );
-  } finally {
-    rmSync(databasePath, { force: true });
-    rmdirSync(directory);
   }
+
+  assert.equal(repository.getAll().length, 1);
+  assert.equal(repository.getById(phone.id)?.deviceId, '1001');
+  repository.close();
+});
+
+test('accepts phone records with numeric boundary 32-bit IDs', async () => {
+  const repository = await createRepository();
+  const phone = repository.create({
+    protocol: 'phone',
+    deviceId: 0xfffffffe,
+    ip: '192.0.2.87',
+    name: 'Max',
+  });
+  assert.equal(phone.deviceId, '4294967294');
+
+  const second = repository.create({
+    protocol: 'phone',
+    deviceId: '1',
+    ip: '192.0.2.88',
+    name: 'Min',
+  });
+  assert.equal(second.deviceId, '1');
+
+  for (const deviceId of [0xffffffff, '4294967295', 0, '0']) {
+    assert.throws(
+      () => repository.create({ protocol: 'phone', deviceId, ip: '192.0.2.89', name: 'Boundary' }),
+      /Phone device ID must be an unsigned 32-bit integer/,
+      `expected phone deviceId ${String(deviceId)} to be rejected`
+    );
+  }
+  repository.close();
+});
+
+test('updates and restores a phone record', async () => {
+  const repository = await createRepository();
+  const phone = repository.create({
+    protocol: 'phone',
+    deviceId: '5555',
+    ip: '192.0.2.85',
+    name: 'Before',
+  });
+
+  const updated = repository.update(phone.id, { name: 'After', ip: '192.0.2.86' })!;
+  assert.equal(updated.protocol, 'phone');
+  assert.equal(updated.deviceId, '5555');
+  assert.equal(updated.name, 'After');
+  assert.equal(updated.ip, '192.0.2.86');
+
+  assert.equal(repository.delete(phone.id)?.uuid, phone.uuid);
+  assert.equal(repository.getById(phone.id), null);
+  assert.equal(repository.getAllDeleted()[0]?.deviceId, '5555');
+
+  const restored = repository.restore(phone.id)!;
+  assert.equal(restored.protocol, 'phone');
+  assert.equal(restored.deviceId, '5555');
+  assert.equal(restored.name, 'After');
+  assert.equal(restored.ip, '192.0.2.86');
+  assert.deepEqual(repository.getAll().map(item => item.deviceId), ['5555']);
+  repository.close();
 });
 
 test('updates device details without decrypting an unchanged password', async () => {

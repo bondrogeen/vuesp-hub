@@ -50,6 +50,7 @@ export interface IObjectEntity {
 export interface IObjectDevice {
   deviceId: string;
   legacyId?: number;
+  source?: string;
   name: string;
   ip: string;
   online: boolean;

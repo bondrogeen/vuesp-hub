@@ -117,7 +117,8 @@ export const createHub = ({
   modulesCatalogUrl,
 }: IHubOptions): IHub => {
   const runtime = new DeviceRuntime<IDeviceConnectionRecord>({
-    loadDevices: async () => (await getDeviceModel()).getAll({ includeCredentials: true }),
+    loadDevices: async () => (await getDeviceModel()).getAll({ includeCredentials: true })
+      .filter(device => device.protocol === 'vuesp'),
     createConnections: devices => new VuespDevices(devices),
   });
 

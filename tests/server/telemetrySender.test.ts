@@ -9,7 +9,7 @@ import { TelemetrySender, readOrCreateHubId } from '@server/modules/telemetry/ap
 import type { IDeviceRecord } from '@root/shared/device.ts';
 
 const records: IDeviceRecord[] = [
-  { id: 1, uuid: 'uuid-1', deviceId: 1, name: 'Lamp', ip: '192.0.2.5', firmware: [], addedAt: '' },
+  { id: 1, uuid: 'uuid-1', protocol: 'vuesp', kind: 'esp', port: 80, deviceId: 1, name: 'Lamp', ip: '192.0.2.5', firmware: [], addedAt: '' },
 ];
 
 const createSender = (options: { fetchImpl?: typeof fetch; timeSync?: () => Promise<boolean | null>; now?: () => number } = {}) => {

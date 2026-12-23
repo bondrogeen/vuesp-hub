@@ -1,26 +1,37 @@
 import { isIP } from 'node:net';
-import { isRecordValue, type IDiscoveredDevice } from '@root/shared/device.ts';
-import {
-  PHONE_ANNOUNCE_TYPE,
-  phoneDeviceId,
-  phoneRawId,
-  type IDiscoveredPhone,
-} from '@root/shared/phone.ts';
+import type { IDiscoveredDevice, TDeviceKind } from '@root/shared/device.ts';
 
-const MAX_PHONE_ID_LENGTH = 128;
-const MAX_PHONE_NAME_LENGTH = 64;
+const ANNOUNCE_PACKET_TYPE = 0x07;
+const ANNOUNCE_LENGTH = 8;
+
+const KINDS: Record<number, TDeviceKind> = {
+  1: 'esp',
+  2: 'android',
+};
 
 /**
- * Vuesp announces itself with a 5-byte binary packet (packet type 0x01 +
- * big-endian device id) on UDP port 12345. Identity beyond the id is obtained
- * over WebSocket after the device is added. Pre-6.7 legacy discovery frames
- * are not supported.
+ * Vuesp devices announce themselves with an 8-byte binary packet on UDP port
+ * 12345: packet type 0x07, big-endian device id, kind byte and big-endian HTTP
+ * port. The legacy 5-byte 0x01 frame is not supported.
  */
 export const decodeVuespAnnouncement = (message: Buffer, address: string): IDiscoveredDevice | null => {
-  if (!Buffer.isBuffer(message) || message.length !== 5 || message[0] !== 0x01 || isIP(address) === 0) return null;
+  if (
+    !Buffer.isBuffer(message) ||
+    message.length !== ANNOUNCE_LENGTH ||
+    message[0] !== ANNOUNCE_PACKET_TYPE ||
+    isIP(address) === 0
+  ) {
+    return null;
+  }
 
   const deviceId = message.readUInt32BE(1);
   if (deviceId === 0 || deviceId === 0xffffffff) return null;
+
+  const kind = KINDS[message[5]];
+  if (!kind) return null;
+
+  const port = message.readUInt16BE(6);
+  if (port === 0) return null;
 
   return {
     command: 98,
@@ -29,40 +40,7 @@ export const decodeVuespAnnouncement = (message: Buffer, address: string): IDisc
     name: `vuesp-${deviceId.toString(16).toUpperCase().padStart(8, '0')}`,
     ip: address,
     source: 'announce',
-  };
-};
-
-/**
- * The Android informer broadcasts `0x02` followed by a UTF-8 JSON payload on
- * UDP port 12345. Malformed packets are ignored so discovery keeps going.
- */
-export const decodePhoneAnnouncement = (message: Buffer, address: string): IDiscoveredPhone | null => {
-  if (!Buffer.isBuffer(message) || message.length <= 1 || message[0] !== PHONE_ANNOUNCE_TYPE || isIP(address) === 0) {
-    return null;
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(message.subarray(1).toString('utf8'));
-  } catch {
-    return null;
-  }
-  if (!isRecordValue(parsed) || typeof parsed.deviceId !== 'string') return null;
-
-  const rawCandidate = parsed.deviceId.trim();
-  if (!rawCandidate || rawCandidate.length > MAX_PHONE_ID_LENGTH) return null;
-  const rawId = phoneRawId(rawCandidate);
-  if (!rawId || rawId.length > MAX_PHONE_ID_LENGTH) return null;
-
-  const trimmedName = typeof parsed.name === 'string' ? parsed.name.trim() : '';
-  const name = trimmedName ? trimmedName.slice(0, MAX_PHONE_NAME_LENGTH) : `Android ${rawId}`;
-
-  return {
-    kind: 'phone',
-    deviceId: phoneDeviceId(rawId),
-    rawId,
-    name,
-    ip: address,
-    source: 'announce',
+    kind,
+    port,
   };
 };

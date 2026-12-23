@@ -6,7 +6,6 @@ import type { ObjectRegistry } from '@core/application/objectRegistry.ts';
 import type { ActionService } from '@core/application/actionService.ts';
 import type { TStoreModelFactory } from '@shared/stores/types.ts';
 import { errorMessageOr } from '@root/shared/errors.ts';
-import { phoneDeviceId } from '@root/shared/phone.ts';
 import { DASHBOARD_PREVIEW_SECTION, type IWidgetTile } from '@root/shared/dashboardPreview.ts';
 import {
   INFORMERS_SECTION,
@@ -106,14 +105,13 @@ export const createMobileRouter = (input: IMobileRouterOptions | ICloudService) 
         response.status(503).json({ error: 'Store model is unavailable' });
         return;
       }
-      const raw = readParam(request.params.deviceId);
-      if (!raw.trim()) {
+      const deviceId = readParam(request.params.deviceId).trim();
+      if (!deviceId) {
         response.status(400).json({ error: 'deviceId is required' });
         return;
       }
-      const deviceId = phoneDeviceId(raw);
       const fallback: IInformerDisplayConfig = { deviceId, mode: 'tiles', panelId: null };
-      const record = (await storeModel(INFORMERS_SECTION).getAll()).find(item => item.deviceId === deviceId);
+      const record = (await storeModel(INFORMERS_SECTION).getAll()).find(item => String(item.deviceId) === deviceId);
       if (!record || !isInformerDisplayMode(record.mode)) {
         response.json(fallback);
         return;

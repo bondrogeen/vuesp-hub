@@ -150,8 +150,8 @@ const makeObjects = (): ObjectRegistry => {
     makeEntity('uuid-1', 'device.temp', { value: 21.5 }),
     makeEntity('uuid-1', 'device.missing-value'),
   ]);
-  registry.upsertDevice({ deviceId: 'phone:raw-1', name: 'Pixel 8', ip: '192.0.2.2', online: true });
-  registry.syncEntities('phone:raw-1', [makeEntity('phone:raw-1', 'phone.torch', { value: false })]);
+  registry.upsertDevice({ deviceId: '1001', name: 'Pixel 8', ip: '192.0.2.2', online: true });
+  registry.syncEntities('1001', [makeEntity('1001', 'phone.torch', { value: false })]);
   return registry;
 };
 
@@ -197,51 +197,52 @@ test('GET /display returns tiles by default and resolves web panels with deletio
   await panels.delete(removed.id);
 
   const displays = storeModel('informerDisplays');
-  await displays.create({ deviceId: 'phone:raw-web', mode: 'web', panelId: existing.id });
-  await displays.create({ deviceId: 'phone:raw-deleted', mode: 'web', panelId: removed.id });
-  await displays.create({ deviceId: 'phone:raw-broken', mode: 'web', panelId: 'nope' });
-  await displays.create({ deviceId: 'phone:raw-tiles', mode: 'tiles', panelId: null });
+  await displays.create({ deviceId: '1001', mode: 'web', panelId: existing.id });
+  await displays.create({ deviceId: '1002', mode: 'web', panelId: removed.id });
+  await displays.create({ deviceId: '1003', mode: 'web', panelId: 'nope' });
+  await displays.create({ deviceId: '1004', mode: 'tiles', panelId: null });
 
   const api = await startApi({ cloud: fakeCloud(), objects: new ObjectRegistry(), storeModel });
   try {
-    const fallback = await fetch(`${api.url}/display/raw-default`, { headers: authHeaders() });
+    const fallback = await fetch(`${api.url}/display/1000`, { headers: authHeaders() });
     assert.equal(fallback.status, 200);
     assert.deepEqual(await fallback.json(), {
-      deviceId: 'phone:raw-default',
+      deviceId: '1000',
       mode: 'tiles',
       panelId: null,
     });
 
-    const web = await fetch(`${api.url}/display/phone:raw-web`, { headers: authHeaders() });
+    const web = await fetch(`${api.url}/display/1001`, { headers: authHeaders() });
     assert.equal(web.status, 200);
     assert.deepEqual(await web.json(), {
-      deviceId: 'phone:raw-web',
+      deviceId: '1001',
       mode: 'web',
       panelId: existing.id,
     });
 
-    const prefixed = await fetch(`${api.url}/display/${encodeURIComponent('phone:raw-web')}`, {
+    const trimmed = await fetch(`${api.url}/display/${encodeURIComponent(' 1001 ')}`, {
       headers: authHeaders(),
     });
-    assert.deepEqual(await prefixed.json(), {
-      deviceId: 'phone:raw-web',
+    assert.equal(trimmed.status, 200);
+    assert.deepEqual(await trimmed.json(), {
+      deviceId: '1001',
       mode: 'web',
       panelId: existing.id,
     });
 
-    for (const raw of ['raw-deleted', 'raw-broken']) {
+    for (const raw of ['1002', '1003']) {
       const response = await fetch(`${api.url}/display/${raw}`, { headers: authHeaders() });
       assert.equal(response.status, 200);
       assert.deepEqual(await response.json(), {
-        deviceId: `phone:${raw}`,
+        deviceId: raw,
         mode: 'tiles',
         panelId: null,
       });
     }
 
-    const tiles = await fetch(`${api.url}/display/raw-tiles`, { headers: authHeaders() });
+    const tiles = await fetch(`${api.url}/display/1004`, { headers: authHeaders() });
     assert.deepEqual(await tiles.json(), {
-      deviceId: 'phone:raw-tiles',
+      deviceId: '1004',
       mode: 'tiles',
       panelId: null,
     });
@@ -253,28 +254,28 @@ test('GET /display returns tiles by default and resolves web panels with deletio
   }
 });
 
-test('GET /display returns preview mode regardless of stored panelId and normalizes the id', async () => {
+test('GET /display returns preview mode regardless of stored panelId', async () => {
   const { storeModel } = createMemoryStore();
   const displays = storeModel('informerDisplays');
-  await displays.create({ deviceId: 'phone:raw-preview', mode: 'preview', panelId: null });
-  await displays.create({ deviceId: 'phone:raw-preview-extra', mode: 'preview', panelId: 7 });
+  await displays.create({ deviceId: '1005', mode: 'preview', panelId: null });
+  await displays.create({ deviceId: '1006', mode: 'preview', panelId: 7 });
 
   const api = await startApi({ cloud: fakeCloud(), objects: new ObjectRegistry(), storeModel });
   try {
-    for (const raw of ['raw-preview', 'phone:raw-preview', '  phone:raw-preview  ']) {
+    for (const raw of ['1005', ' 1005 ']) {
       const response = await fetch(`${api.url}/display/${encodeURIComponent(raw)}`, { headers: authHeaders() });
       assert.equal(response.status, 200, `unexpected status for ${raw}`);
       assert.deepEqual(await response.json(), {
-        deviceId: 'phone:raw-preview',
+        deviceId: '1005',
         mode: 'preview',
         panelId: null,
       });
     }
 
-    const extra = await fetch(`${api.url}/display/raw-preview-extra`, { headers: authHeaders() });
+    const extra = await fetch(`${api.url}/display/1006`, { headers: authHeaders() });
     assert.equal(extra.status, 200);
     assert.deepEqual(await extra.json(), {
-      deviceId: 'phone:raw-preview-extra',
+      deviceId: '1006',
       mode: 'preview',
       panelId: null,
     });
@@ -330,8 +331,8 @@ test('GET /panels/:id returns panel and entity map from the registry', async () 
       { id: 'temp', type: 'info', entityId: 'uuid-1/device.temp', pos: { x: 0, y: 0, w: 2, h: 1 } },
       { id: 'dup', type: 'info', entityId: 'uuid-1/device.temp', pos: { x: 2, y: 0, w: 2, h: 1 } },
       { id: 'missing', type: 'info', entityId: 'uuid-1/missing', pos: { x: 0, y: 1, w: 2, h: 1 } },
-      { id: 'torch', type: 'button', entityId: 'phone:raw-1/phone.torch', pos: { x: 2, y: 1, w: 2, h: 1 } },
-      { id: 'phone-missing', type: 'info', entityId: 'phone:raw-1/missing', pos: { x: 0, y: 2, w: 2, h: 1 } },
+      { id: 'torch', type: 'button', entityId: '1001/phone.torch', pos: { x: 2, y: 1, w: 2, h: 1 } },
+      { id: 'phone-missing', type: 'info', entityId: '1001/missing', pos: { x: 0, y: 2, w: 2, h: 1 } },
       { id: 'no-slash', type: 'info', entityId: 'badentity', pos: { x: 2, y: 2, w: 2, h: 1 } },
       { id: 'empty-key', type: 'info', entityId: 'uuid-1/', pos: { x: 0, y: 3, w: 2, h: 1 } },
       { id: 'no-entity', type: 'info', pos: { x: 2, y: 3, w: 2, h: 1 } },
@@ -363,17 +364,17 @@ test('GET /panels/:id returns panel and entity map from the registry', async () 
 
     assert.equal(body.entities['uuid-1/device.temp']?.id, 'uuid-1/device.temp');
     assert.equal(body.entities['uuid-1/device.temp']?.get?.value, 21.5);
-    assert.equal(body.entities['phone:raw-1/phone.torch']?.key, 'phone.torch');
+    assert.equal(body.entities['1001/phone.torch']?.key, 'phone.torch');
     assert.equal(body.entities['uuid-1/missing'], null);
-    assert.equal(body.entities['phone:raw-1/missing'], null);
+    assert.equal(body.entities['1001/missing'], null);
     assert.equal(body.entities['badentity'], null);
     assert.equal(body.entities['uuid-1/'], null);
     assert.deepEqual(
       Object.keys(body.entities).sort(),
       [
         'badentity',
-        'phone:raw-1/missing',
-        'phone:raw-1/phone.torch',
+        '1001/missing',
+        '1001/phone.torch',
         'uuid-1/',
         'uuid-1/device.temp',
         'uuid-1/missing',

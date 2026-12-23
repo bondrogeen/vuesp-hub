@@ -56,6 +56,7 @@ export interface IEntity {
 export interface IRegisteredDevice {
   deviceId: string;
   legacyId?: number;
+  source?: string;
   name: string;
   ip: string;
   online: boolean;
@@ -66,6 +67,7 @@ export interface IRegisteredDevice {
 export interface IDeviceRegistration {
   deviceId: string;
   legacyId?: number;
+  source?: string;
   name: string;
   ip: string;
   online?: boolean;
@@ -105,9 +107,11 @@ export class ObjectRegistry {
     const now = Date.now();
     const online = input.online ?? existing?.online ?? false;
     const legacyId = input.legacyId ?? existing?.legacyId;
+    const source = input.source ?? existing?.source;
     const device: IRegisteredDevice = {
       deviceId: input.deviceId,
       ...(legacyId === undefined ? {} : { legacyId }),
+      ...(source === undefined ? {} : { source }),
       name: input.name,
       ip: input.ip,
       online,
@@ -121,7 +125,8 @@ export class ObjectRegistry {
       || existing.name !== device.name
       || existing.ip !== device.ip
       || existing.online !== device.online
-      || existing.legacyId !== device.legacyId;
+      || existing.legacyId !== device.legacyId
+      || existing.source !== device.source;
     if (changed) this.emit({ type: 'device', deviceId: input.deviceId });
     return device;
   }
@@ -244,6 +249,7 @@ export class ObjectRegistry {
       this.devices.set(stored.deviceId, {
         deviceId: stored.deviceId,
         ...(stored.legacyId === undefined ? {} : { legacyId: stored.legacyId }),
+        ...(stored.source === undefined ? {} : { source: stored.source }),
         name: stored.name,
         ip: stored.ip,
         online: false,

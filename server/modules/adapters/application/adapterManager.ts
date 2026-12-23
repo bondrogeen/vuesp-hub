@@ -195,11 +195,21 @@ export class AdapterManager {
 
   private async syncAdapter(adapter: IDeviceAdapter): Promise<void> {
     const devices = await adapter.listDevices();
+    const source = `adapter:${adapter.id}`;
+    const activeIds = new Set(devices.map(device => device.deviceId));
+    for (const registered of this.registry.snapshot()) {
+      if (registered.source !== source || activeIds.has(registered.deviceId)) continue;
+      this.registry.removeDevice(registered.deviceId);
+      if (this.devices.get(registered.deviceId) === adapter.id) {
+        this.devices.delete(registered.deviceId);
+      }
+    }
     for (const device of devices) {
       this.devices.set(device.deviceId, adapter.id);
       this.registry.upsertDevice({
         deviceId: device.deviceId,
         ...(device.legacyId === undefined ? {} : { legacyId: device.legacyId }),
+        source,
         name: device.name,
         ip: device.ip ?? device.deviceId,
         online: device.online,

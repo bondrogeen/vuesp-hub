@@ -9,7 +9,7 @@ import {
   type IPhoneTransport,
 } from '@server/modules/adapters/application/phoneAdapter.ts';
 
-const DEVICE_ID = 'phone:raw-1';
+const DEVICE_ID = '1001';
 
 const tick = (ms = 15) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
@@ -75,7 +75,7 @@ const createFixture = async (options: IPhoneAdapterOptions = {}) => {
 const sayHello = async (transport: FakeTransport, message: Record<string, unknown> = {}) => {
   transport.emit(JSON.stringify({
     type: 'hello',
-    deviceId: 'raw-1',
+    deviceId: '1001',
     name: 'Pixel 8',
     model: 'Pixel 8 Pro',
     ...message,
@@ -368,17 +368,17 @@ test('phone adapter replies to ping and tolerates malformed messages', async () 
 test('switching deviceId on one transport moves the phone binding', async () => {
   const { adapter, registry, manager, transport } = await createFixture();
   try {
-    await sayHello(transport, { deviceId: 'device-a', name: 'Phone A' });
+    await sayHello(transport, { deviceId: '2001', name: 'Phone A' });
     transport.emit(JSON.stringify({ type: 'telemetry', system: { battery: { level: 80 } } }));
     await tick();
 
-    await sayHello(transport, { deviceId: 'device-b', name: 'Phone B' });
+    await sayHello(transport, { deviceId: '2002', name: 'Phone B' });
     await tick();
 
-    assert.equal(registry.getDevice('phone:device-a')?.online, false);
-    assert.equal(registry.getEntity('phone:device-a', 'battery_level')?.get?.status, 'stale');
-    assert.equal(registry.getDevice('phone:device-b')?.online, true);
-    assert.equal((await adapter.listDevices()).find(device => device.deviceId === 'phone:device-b')?.online, true);
+    assert.equal(registry.getDevice('2001')?.online, false);
+    assert.equal(registry.getEntity('2001', 'battery_level')?.get?.status, 'stale');
+    assert.equal(registry.getDevice('2002')?.online, true);
+    assert.equal((await adapter.listDevices()).find(device => device.deviceId === '2002')?.online, true);
 
     transport.emit(JSON.stringify({ type: 'telemetry', system: { battery: { level: 30 } } }));
     await tick();
@@ -386,10 +386,10 @@ test('switching deviceId on one transport moves the phone binding', async () => 
     transport.emitClose();
     await tick();
 
-    assert.equal(registry.getDevice('phone:device-b')?.online, false);
-    assert.equal(registry.getEntity('phone:device-b', 'battery_level')?.get?.status, 'stale');
-    assert.equal(registry.getDevice('phone:device-a')?.online, false);
-    assert.equal(registry.getEntity('phone:device-a', 'battery_level')?.get?.status, 'stale');
+    assert.equal(registry.getDevice('2002')?.online, false);
+    assert.equal(registry.getEntity('2002', 'battery_level')?.get?.status, 'stale');
+    assert.equal(registry.getDevice('2001')?.online, false);
+    assert.equal(registry.getEntity('2001', 'battery_level')?.get?.status, 'stale');
   } finally {
     await manager.stopAll();
   }
@@ -435,21 +435,65 @@ test('duplicate requestId is rejected while the original command keeps running',
   }
 });
 
-test('repeated hello reuses the phone device id without duplicating the prefix', async () => {
+test('repeated hello reuses the raw phone device id for string and numeric forms', async () => {
   const { adapter, registry, manager, transport } = await createFixture();
   try {
-    await sayHello(transport, { deviceId: 'raw-9', name: 'First' });
-    await sayHello(transport, { deviceId: 'phone:raw-9', name: 'Second' });
-    await sayHello(transport, { deviceId: 'raw-9', name: undefined, model: undefined });
+    await sayHello(transport, { deviceId: '1009', name: 'First' });
+    await sayHello(transport, { deviceId: 1009, name: 'Second' });
+    await sayHello(transport, { deviceId: '1009', name: undefined, model: undefined });
 
     const devices = await adapter.listDevices();
     assert.equal(devices.length, 1);
-    assert.equal(devices[0]!.deviceId, 'phone:raw-9');
+    assert.equal(devices[0]!.deviceId, '1009');
     assert.equal(devices[0]!.name, 'Second');
-    assert.equal(transport.last().deviceId, 'phone:raw-9');
+    assert.equal(transport.last().deviceId, '1009');
 
     const ids = registry.snapshot().map(device => device.deviceId);
-    assert.deepEqual(ids, ['phone:raw-9']);
+    assert.deepEqual(ids, ['1009']);
+  } finally {
+    await manager.stopAll();
+  }
+});
+
+test('phone hello accepts numeric and maximum deviceIds', async () => {
+  const { adapter, registry, manager, transport } = await createFixture();
+  try {
+    await sayHello(transport, { deviceId: 1002, name: 'Numeric phone' });
+
+    assert.deepEqual(transport.last(), {
+      type: 'hello_ack',
+      deviceId: '1002',
+      name: 'Numeric phone',
+    });
+    assert.equal(registry.getDevice('1002')?.name, 'Numeric phone');
+
+    await sayHello(transport, { deviceId: 0xfffffffe, name: 'Max phone' });
+    assert.deepEqual(transport.last(), {
+      type: 'hello_ack',
+      deviceId: '4294967294',
+      name: 'Max phone',
+    });
+    assert.equal(registry.getDevice('4294967294')?.name, 'Max phone');
+    assert.deepEqual((await adapter.listDevices()).map(device => device.deviceId), ['1002', '4294967294']);
+  } finally {
+    await manager.stopAll();
+  }
+});
+
+test('phone hello rejects invalid deviceIds without registering a device', async () => {
+  const { adapter, manager, transport } = await createFixture();
+  try {
+    const invalidIds: unknown[] = [0, '0', 0xffffffff, '4294967295', 'phone:1001', 'abc', 0x100000000, '4294967296', -1, 1.5, '', null];
+    for (const deviceId of invalidIds) {
+      transport.emit(JSON.stringify({ type: 'hello', deviceId, name: 'Invalid' }));
+      await tick();
+      assert.deepEqual(
+        transport.last(),
+        { type: 'error', error: 'deviceId must be an unsigned 32-bit integer' },
+        `expected deviceId ${String(deviceId)} to be rejected`
+      );
+    }
+    assert.deepEqual(await adapter.listDevices(), []);
   } finally {
     await manager.stopAll();
   }

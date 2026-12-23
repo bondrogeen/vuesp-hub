@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import WebSocket from 'ws';
 import { parseDashboard } from '@server/modules/devices/domain/dashboard.ts';
 import { DeviceProtocol, type TProtocolEnums } from '@server/modules/devices/domain/protocols/deviceProtocol.ts';
-import type { TDeviceCommandPayload } from '@root/shared/device.ts';
+import type { TDeviceCommandPayload, TDeviceKind } from '@root/shared/device.ts';
 import { errorMessage } from '@root/shared/errors.ts';
 
 interface WebSocketClient {
@@ -28,21 +28,36 @@ interface DeviceDependencies {
   fetchClient?: HttpClient;
 }
 
+interface IDashboardListResult {
+  list: unknown[];
+  isAvailable: boolean;
+}
+
 interface DeviceOptions {
   name?: string;
   uuid?: string;
   /** Numeric protocol id from the hub registry; used until INFO arrives. */
   deviceId?: number;
   ip: string;
+  kind?: TDeviceKind;
+  port?: number;
   username?: string;
   password?: string;
   options?: WebSocket.ClientOptions;
   reconnectTime?: number;
   reconnectDelay?: number;
   maxReconnectDelay?: number;
+  listRefreshTime?: number;
 }
 
 const HTTP_TIMEOUT_MS = 5_000;
+const DEFAULT_HTTP_PORT = 80;
+
+// IPv6 literals must be wrapped in brackets inside URLs.
+const formatHost = (ip: string): string => {
+  if (ip.startsWith('[')) return ip;
+  return ip.includes(':') ? `[${ip}]` : ip;
+};
 
 const basicAuthHeader = (username: string, password: string) =>
   `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`;
@@ -77,6 +92,9 @@ const createHttpClient = (username: string, password: string): HttpClient => {
 
 class VuespDevice extends EventEmitter {
   #ip: string;
+  #kind: TDeviceKind;
+  #port: number;
+  #httpBase: string;
   #ws: WebSocketClient | null;
   #WebSocket: WebSocketConstructor;
   #time: number;
@@ -95,9 +113,14 @@ class VuespDevice extends EventEmitter {
   #maxReconnectDelay: number;
   #reconnectAttempt: number;
   #reconnectTimer: ReturnType<typeof setTimeout> | null;
+  #listRefreshTime: number;
+  #listRefreshTimer: ReturnType<typeof setInterval> | null;
+  #isRefreshingList: boolean;
+  #listReady: boolean;
+  #listRequestSeq: number;
+  #isDashboardAvailable: boolean | null;
   #manualDisconnect: boolean;
   #protocol: DeviceProtocol;
-  #menu: unknown[] = [];
   #defaultConfig: Record<string, unknown> | null = null;
   #defaultConfigLoaded = false;
   #protocolReady = false;
@@ -109,18 +132,27 @@ class VuespDevice extends EventEmitter {
       uuid = '',
       deviceId,
       ip,
+      kind = 'esp',
+      port = DEFAULT_HTTP_PORT,
       username = '',
       password = '',
       options = {},
       reconnectTime = 15000,
       reconnectDelay = 1000,
       maxReconnectDelay = 30000,
+      listRefreshTime = 15000,
     }: DeviceOptions,
     { WebSocketClass = WebSocket, fetchClient }: DeviceDependencies = {},
   ) {
     if (!ip) throw new TypeError("'ip' is required!");
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new TypeError("'port' must be an integer between 1 and 65535");
+    }
     super();
     this.#ip = ip;
+    this.#kind = kind;
+    this.#port = port;
+    this.#httpBase = `http://${formatHost(ip)}:${port}`;
     this.#WebSocket = WebSocketClass;
     this.#ws = null;
     this.#name = name;
@@ -131,7 +163,7 @@ class VuespDevice extends EventEmitter {
     this.#state = {};
     this.#fetch = fetchClient ?? createHttpClient(username, password);
     this.#protocol = new DeviceProtocol();
-    this.#address = `ws://${ip}/esp`;
+    this.#address = `ws://${formatHost(ip)}:${port}/esp`;
     this.#options = { ...options };
     if ((username || password) && !this.#options.headers) {
       this.#options.headers = { Authorization: basicAuthHeader(username, password) };
@@ -143,11 +175,25 @@ class VuespDevice extends EventEmitter {
     this.#maxReconnectDelay = maxReconnectDelay;
     this.#reconnectAttempt = 0;
     this.#reconnectTimer = null;
+    this.#listRefreshTime = listRefreshTime;
+    this.#listRefreshTimer = null;
+    this.#isRefreshingList = false;
+    this.#listReady = false;
+    this.#listRequestSeq = 0;
+    this.#isDashboardAvailable = null;
     this.#manualDisconnect = true;
   }
 
   get ip() {
     return this.#ip;
+  }
+
+  get kind() {
+    return this.#kind;
+  }
+
+  get port() {
+    return this.#port;
   }
 
   get name() {
@@ -156,10 +202,6 @@ class VuespDevice extends EventEmitter {
 
   get uuid() {
     return this.#uuid;
-  }
-
-  get menu() {
-    return this.#menu;
   }
 
   get list() {
@@ -185,7 +227,7 @@ class VuespDevice extends EventEmitter {
     if (this.#defaultConfigLoaded) return this.#defaultConfig;
     this.#defaultConfigLoaded = true;
     try {
-      const { data } = await this.#fetch.get({ url: `http://${this.#ip}/default.json` });
+      const { data } = await this.#fetch.get({ url: `${this.#httpBase}/default.json` });
       this.#defaultConfig = isRecord(data) ? data : null;
     } catch {
       this.#defaultConfig = null;
@@ -237,8 +279,8 @@ class VuespDevice extends EventEmitter {
     }
   };
 
-  async onList() {
-    const customDashboard = await this.loadFile(`http://${this.#ip}/fs?file=/tmp/dashboard.json`);
+  async #fetchDashboard(): Promise<IDashboardListResult> {
+    const customDashboard = await this.loadFile(`${this.#httpBase}/fs?file=/tmp/dashboard.json`);
     let dashboard = parseDashboard(customDashboard?.data);
 
     if (!dashboard) {
@@ -246,28 +288,53 @@ class VuespDevice extends EventEmitter {
       dashboard = parseDashboard(defaultConfig?.dashboard);
     }
 
-    this.#list = dashboard ?? [];
-    if (!dashboard) {
-      this.#onEvent('compatibility-warning', {
-        reason: 'dashboard-unavailable',
-        message: 'No valid JSON dashboard configuration was found; device dashboard is unavailable.',
-      });
-    }
+    return { list: dashboard ?? [], isAvailable: Boolean(dashboard) };
   }
 
-  async onMenu() {
-    try {
-      const { data } = await this.#fetch.get({ url: `http://${this.#ip}/menu.json` });
-      if (Array.isArray(data)) {
-        this.#menu = data;
-        return;
-      }
+  #applyDashboardWarning(isAvailable: boolean): void {
+    if (isAvailable) {
+      this.#isDashboardAvailable = true;
+      return;
+    }
+    if (this.#isDashboardAvailable === false) return;
+    this.#isDashboardAvailable = false;
+    this.#onEvent('compatibility-warning', {
+      reason: 'dashboard-unavailable',
+      message: 'No valid JSON dashboard configuration was found; device dashboard is unavailable.',
+    });
+  }
 
-      const config = await this.#loadDefaultConfig();
-      if (Array.isArray(config?.menu)) this.#menu = config.menu;
+  async onList() {
+    const seq = ++this.#listRequestSeq;
+    const { list, isAvailable } = await this.#fetchDashboard();
+    if (seq !== this.#listRequestSeq) return;
+    this.#list = list;
+    this.#applyDashboardWarning(isAvailable);
+  }
+
+  async #loadDashboardList(emitChange: boolean, expectedWs: WebSocketClient): Promise<void> {
+    const seq = ++this.#listRequestSeq;
+    const { list, isAvailable } = await this.#fetchDashboard();
+    if (seq !== this.#listRequestSeq) return;
+    if (this.#ws !== expectedWs || !this.#isConnect) return;
+    const previous = JSON.stringify(this.#list);
+    this.#list = list;
+    this.#applyDashboardWarning(isAvailable);
+    if (emitChange && JSON.stringify(this.#list) !== previous) this.#onEvent('list');
+    this.#listReady = true;
+  }
+
+  async #refreshList() {
+    if (this.#isRefreshingList || !this.#listReady) return;
+    const ws = this.#ws;
+    if (!ws || !this.#isConnect || !this.#protocolReady) return;
+    this.#isRefreshingList = true;
+    try {
+      await this.#loadDashboardList(true, ws);
     } catch (error) {
       this.#onEvent('error', error);
-      console.warn(errorMessage(error));
+    } finally {
+      if (this.#ws === ws) this.#isRefreshingList = false;
     }
   }
 
@@ -302,9 +369,12 @@ class VuespDevice extends EventEmitter {
   #onOpen(ws: WebSocketClient, e: Event) {
     if (ws !== this.#ws || this.#manualDisconnect) return;
     this.#isConnect = true;
+    this.#listReady = false;
+    this.#isRefreshingList = false;
+    this.#isDashboardAvailable = null;
     this.#time = Date.now();
     this.#reconnectAttempt = 0;
-    // Liveness must not depend on `/default.json`, `/fs` or `/menu.json`:
+    // Liveness must not depend on `/default.json` or `/fs`:
     // a device that answers on the socket is online even while those files
     // are slow or missing.
     this.#onEvent('open', e);
@@ -312,12 +382,11 @@ class VuespDevice extends EventEmitter {
   }
 
   async #warmUp(ws: WebSocketClient): Promise<void> {
+    this.#listReady = false;
     try {
       await this.onInit();
       if (ws !== this.#ws) return;
-      await this.onList();
-      if (ws !== this.#ws) return;
-      await this.onMenu();
+      await this.#loadDashboardList(false, ws);
       if (ws === this.#ws) this.#onEvent('ready', true);
     } catch (error) {
       this.#onEvent('error', error);
@@ -415,6 +484,12 @@ class VuespDevice extends EventEmitter {
       ws.on('close', (code, reason) => this.#onClose(ws, code as number, reason as Buffer));
       ws.on('error', error => this.#onError(ws, error as Error));
       if (!this.#interval) this.#interval = setInterval(this.#onPing.bind(this), 1000);
+      if (!this.#listRefreshTimer && this.#listRefreshTime > 0) {
+        this.#listRefreshTimer = setInterval(() => {
+          void this.#refreshList();
+        }, this.#listRefreshTime);
+        this.#listRefreshTimer.unref?.();
+      }
       this.#time = Date.now();
       return true;
     } catch (error) {
@@ -427,9 +502,14 @@ class VuespDevice extends EventEmitter {
   disconnect() {
     this.#manualDisconnect = true;
     this.#isConnect = false;
+    this.#listReady = false;
+    this.#isRefreshingList = false;
+    this.#listRequestSeq += 1;
     this.#pendingFrames = [];
     if (this.#interval) clearInterval(this.#interval);
     this.#interval = null;
+    if (this.#listRefreshTimer) clearInterval(this.#listRefreshTimer);
+    this.#listRefreshTimer = null;
     if (this.#reconnectTimer) clearTimeout(this.#reconnectTimer);
     this.#reconnectTimer = null;
     const ws = this.#ws;

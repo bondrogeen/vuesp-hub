@@ -31,7 +31,11 @@ export const socketDevice = (io: SocketIOServer, runtime: DeviceRuntime<unknown>
           return;
         }
         const device = registry.snapshotView(change.deviceId).devices[0];
-        if (device) socket.emit('objects:device', { device });
+        if (device) {
+          socket.emit('objects:device', { device });
+          return;
+        }
+        socket.emit('objects:snapshot', registry.snapshotView());
       });
       socket.on('disconnect', unsubscribe);
     }
@@ -83,14 +87,6 @@ export const socketDevice = (io: SocketIOServer, runtime: DeviceRuntime<unknown>
           ? error.message
           : errorMessage(error, 'Could not send device command');
         respond(callback, { status: error instanceof TypeError ? 'failed' : 'error', message });
-      }
-    });
-
-    socket.on('device:menus', (_data, callback) => {
-      try {
-        respond(callback, { status: 'success', menus: runtime.getMenu() });
-      } catch (error) {
-        respond(callback, { status: 'error', message: errorMessage(error, 'Could not load device menus') });
       }
     });
 

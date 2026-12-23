@@ -35,7 +35,12 @@ class VuespDevices extends EventEmitter {
   async init() {
     try {
       this.#list.forEach((options, index) => {
-        this.#devices[index] = new Device(options);
+        this.#devices[index] = new Device({
+          ...options,
+          deviceId: typeof options.deviceId === 'number' ? options.deviceId : undefined,
+          kind: options.kind,
+          port: options.port,
+        });
         this.#devices[index].on('*', (payload: DeviceEvent) => this.#onEvent(payload));
       });
       return true;
@@ -66,21 +71,6 @@ class VuespDevices extends EventEmitter {
     } catch (error) {
       console.log(error);
     }
-  }
-
-  getMenu() {
-    const menu: Array<{ id: number; recordId?: number; uuid: string; ip: string; name: string; menu: unknown[] }> = [];
-    this.#devices.forEach((device, index) => {
-      menu.push({
-        id: device.id,
-        recordId: this.#list[index]?.id,
-        uuid: device.uuid,
-        ip: device.ip,
-        name: device.name,
-        menu: device.menu,
-      });
-    });
-    return menu;
   }
 
   getList() {

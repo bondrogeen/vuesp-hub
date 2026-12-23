@@ -6,7 +6,6 @@ export interface IDeviceConnectionManager {
   off(event: string, listener: (payload: unknown) => void): this;
   connection(): Promise<void> | void;
   disconnection(): void;
-  getMenu(): unknown[];
   getList(): unknown[];
   getEnums(target: string): Record<string, Record<string, number>> | null;
   getState(target: string): Record<string, unknown> | null;
@@ -91,11 +90,6 @@ export class DeviceRuntime<TDevice> extends EventEmitter {
 
   sendAll(command: string, data?: TDeviceCommandPayload): boolean {
     return this.manager?.onSendAll(command, data) ?? false;
-  }
-
-  getMenu(): unknown[] {
-    if (!this.manager) throw new Error('Device service is not running');
-    return this.manager.getMenu();
   }
 
   getList(): unknown[] {

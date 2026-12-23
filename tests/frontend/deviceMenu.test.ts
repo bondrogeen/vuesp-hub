@@ -5,44 +5,30 @@ import { createDeviceMenu } from '@/utils/deviceMenu.ts';
 
 const t = (key: string) => key;
 
-test('nests all known devices under the devices item', () => {
-  const menu = createDeviceMenu(
-    [
-      {
-        id: 1,
-        ip: '192.0.2.5',
-        name: 'Lamp',
-        menu: [{ name: 'menu.dashboard', path: '/dashboard' }],
-      },
-    ],
-    t,
-    [
-      { ip: '192.0.2.5', name: 'Lamp' },
-      { ip: '192.0.2.6', name: 'Offline' },
-    ],
+test('builds static menu groups with devices list and objects only', () => {
+  const menu = createDeviceMenu(t);
+
+  assert.deepEqual(menu.map(group => group.key), ['overview', 'devices', 'services']);
+  assert.deepEqual(
+    menu.find(group => group.key === 'overview')?.items.map(item => item.path),
+    ['/', '/dashboard/', '/dashboard-preview/', '/areas/', '/panels/'],
   );
 
-  const devicesGroup = menu.find(group => group.items.some(item => item.path === '/device/list/'))!;
-  const devices = devicesGroup.items[0];
-  assert.equal(devices.path, '/device/list/');
-  assert.deepEqual(devices.children?.map(child => child.path), ['/device/192.0.2.5/', '/device/192.0.2.6/']);
-  assert.equal(devices.children?.[0].children?.[0].path, '/device/192.0.2.5/dashboard/');
-  assert.equal(devices.children?.[1].children, undefined);
+  const devices = menu.find(group => group.key === 'devices')!;
+  assert.equal(devices.title, 'common.menuGroups.devices');
+  assert.deepEqual(devices.items.map(item => item.path), ['/device/list/', '/device/objects/']);
+  assert.deepEqual(devices.items.map(item => item.name), ['common.vuespDevices', 'objects.title']);
+  assert.equal(devices.items.every(item => item.children === undefined), true);
 
-  // Devices are no longer separate top-level entries.
-  assert.deepEqual(devicesGroup.items.map(item => item.path), ['/device/list/', '/device/informers/', '/device/objects/', '/device/raw/']);
-  assert.ok(menu.some(group => group.items.some(item => item.path === '/')));
-});
-
-test('does not duplicate devices present both in runtime and registry', () => {
-  const menu = createDeviceMenu(
-    [{ id: 1, ip: '192.0.2.5', name: 'Lamp', menu: [] }],
-    t,
-    [{ ip: '192.0.2.5', name: 'Lamp from registry' }],
+  assert.deepEqual(
+    menu.find(group => group.key === 'services')?.items.map(item => item.path),
+    ['/modbus/', '/scripts/', '/automations/', '/system/', '/cloud/'],
   );
 
-  const devicesGroup = menu.find(group => group.items.some(item => item.path === '/device/list/'))!;
-  const devices = devicesGroup.items[0];
-  assert.equal(devices.children?.length, 1);
-  assert.equal(devices.children?.[0].name, 'Lamp');
+  const paths = menu.flatMap(group => group.items.map(item => item.path));
+  for (const removed of ['/device/informers/', '/device/raw/']) {
+    assert.equal(paths.includes(removed), false, `${removed} must not be in the menu`);
+  }
+  assert.equal(paths.some(path => path?.startsWith('/device/phone/')), false);
+  assert.equal(paths.some(path => path?.startsWith('/device/') && path !== '/device/list/' && path !== '/device/objects/'), false);
 });

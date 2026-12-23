@@ -8,6 +8,8 @@ import {
   parseDeviceUpdateInput,
   type IDeviceConnectionRecord,
   type IDeviceRecord,
+  type TDeviceKind,
+  type TDeviceProtocol,
 } from '@root/shared/device.ts';
 import type { ISecretProvider } from '@shared/secrets/secretProvider.ts';
 import { errorMessage } from '@root/shared/errors.ts';
@@ -28,17 +30,28 @@ const parseFirmware = (value: string): number[] => {
   }
 };
 
+const parseKind = (value: SqliteOutputValue, protocol: TDeviceProtocol): TDeviceKind => {
+  if (value === 'esp' || value === 'android' || value === 'phone') return value;
+  return protocol === 'phone' ? 'phone' : 'esp';
+};
+
 const toDevice = (
   row: Record<string, SqliteOutputValue>,
-): IDeviceRecord => ({
-  id: Number(row.id),
-  uuid: String(row.uuid),
-  deviceId: Number(row.device_id),
-  name: String(row.name),
-  ip: String(row.ip),
-  firmware: parseFirmware(String(row.firmware)),
-  addedAt: String(row.added_at),
-});
+): IDeviceRecord => {
+  const protocol: TDeviceProtocol = row.protocol === 'phone' ? 'phone' : 'vuesp';
+  return {
+    id: Number(row.id),
+    uuid: String(row.uuid),
+    protocol,
+    kind: parseKind(row.kind, protocol),
+    port: Number(row.port) || (protocol === 'phone' ? 8080 : 80),
+    deviceId: protocol === 'phone' ? String(row.device_key ?? '') : Number(row.device_id),
+    name: String(row.name),
+    ip: String(row.ip),
+    firmware: parseFirmware(String(row.firmware)),
+    addedAt: String(row.added_at),
+  };
+};
 
 export interface IDeviceRepository {
   getAll(): IDeviceRecord[];
@@ -82,36 +95,38 @@ export const createDeviceRepository = async ({
   const rows = (sql: string, params: SqliteInputValue[] = []) => database.prepare(sql).all(...params);
   const run = (sql: string, params: SqliteInputValue[] = []) => database.prepare(sql).run(...params).lastInsertRowid;
 
-  const currentVersion = Number(database.prepare('PRAGMA user_version').get()?.user_version ?? 0);
-  const latestVersion = 1;
-  if (!Number.isInteger(currentVersion) || currentVersion < 0 || currentVersion > latestVersion) {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS devices (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      uuid TEXT NOT NULL UNIQUE,
+      protocol TEXT NOT NULL DEFAULT 'vuesp',
+      device_id INTEGER NOT NULL,
+      device_key TEXT,
+      kind TEXT NOT NULL DEFAULT 'esp',
+      port INTEGER NOT NULL DEFAULT 80,
+      name TEXT NOT NULL,
+      ip TEXT NOT NULL,
+      firmware TEXT NOT NULL DEFAULT '[]',
+      username TEXT NOT NULL DEFAULT '',
+      password TEXT,
+      added_at TEXT NOT NULL,
+      deleted_at TEXT
+    );
+  `);
+
+  const columns = new Set(rows('PRAGMA table_info(devices)').map(row => String(row.name)));
+  const requiredColumns = ['protocol', 'device_key', 'kind', 'port'];
+  if (requiredColumns.some(column => !columns.has(column))) {
     database.close();
-    throw new Error(`Unsupported device database schema version: ${currentVersion}. Remove the hub data directory to start from scratch.`);
+    throw new Error('Unsupported device database schema: remove the hub data directory to start from scratch.');
   }
 
-  if (currentVersion < 1) {
-    const existing = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'devices'").get();
-    if (existing) {
-      database.close();
-      throw new Error('Unsupported device database schema: unversioned devices table. Remove the hub data directory to start from scratch.');
-    }
-    database.exec(`
-      CREATE TABLE devices (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        uuid TEXT NOT NULL UNIQUE,
-        device_id INTEGER NOT NULL,
-        name TEXT NOT NULL,
-        ip TEXT NOT NULL,
-        firmware TEXT NOT NULL DEFAULT '[]',
-        username TEXT NOT NULL DEFAULT '',
-        password TEXT,
-        added_at TEXT NOT NULL,
-        deleted_at TEXT
-      );
-      CREATE UNIQUE INDEX devices_ip_active ON devices(ip) WHERE deleted_at IS NULL;
-      PRAGMA user_version = 1;
-    `);
-  }
+  database.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS devices_vuesp_ip_active
+      ON devices(ip) WHERE protocol = 'vuesp' AND deleted_at IS NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS devices_phone_key_active
+      ON devices(device_key) WHERE protocol = 'phone' AND deleted_at IS NULL;
+  `);
 
   const withCredentials = (row: Record<string, SqliteOutputValue>): IDeviceConnectionRecord => {
     let password = '';
@@ -157,13 +172,23 @@ export const createDeviceRepository = async ({
     if (!name || name.length > 64) throw new TypeError('Name must contain 1 to 64 characters');
     return { name, ip };
   };
+  const duplicateError = (message: string) =>
+    Object.assign(new Error(message), { code: 'SQLITE_CONSTRAINT_UNIQUE' });
   const assertUniqueAddress = (ip: string, id: number | string = 0) => {
-    const duplicate = rows('SELECT id FROM devices WHERE ip = ? AND id != ? AND deleted_at IS NULL', [ip, Number(id) || 0])[0];
+    const duplicate = rows(
+      "SELECT id FROM devices WHERE protocol = 'vuesp' AND ip = ? AND id != ? AND deleted_at IS NULL",
+      [ip, Number(id) || 0],
+    )[0];
     if (!duplicate) return;
-    const error = Object.assign(new Error('A device at this IP address is already registered'), {
-      code: 'SQLITE_CONSTRAINT_UNIQUE',
-    });
-    throw error;
+    throw duplicateError('A device at this IP address is already registered');
+  };
+  const assertUniquePhoneKey = (deviceKey: string, id: number | string = 0) => {
+    const duplicate = rows(
+      "SELECT id FROM devices WHERE protocol = 'phone' AND device_key = ? AND id != ? AND deleted_at IS NULL",
+      [deviceKey, Number(id) || 0],
+    )[0];
+    if (!duplicate) return;
+    throw duplicateError('A phone with this ID is already registered');
   };
 
   return {
@@ -172,15 +197,44 @@ export const createDeviceRepository = async ({
 
     create(input) {
       const parsed = parseDeviceCreateInput(input);
+      const protocol = parsed.protocol ?? 'vuesp';
       const { name, ip } = validateNameAndAddress(parsed.name, parsed.ip);
-      assertUniqueAddress(ip);
 
+      if (protocol === 'phone') {
+        const deviceKey = String(parsed.deviceId);
+        assertUniquePhoneKey(deviceKey);
+        const result = run(`
+          INSERT INTO devices (uuid, protocol, device_id, device_key, kind, port, name, ip, firmware, username, password, added_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `, [
+          randomUUID(),
+          'phone',
+          0,
+          deviceKey,
+          parsed.kind ?? 'phone',
+          parsed.port ?? 8080,
+          name,
+          ip,
+          '[]',
+          '',
+          null,
+          new Date().toISOString(),
+        ]);
+        const device = getById(Number(result));
+        if (!device) throw new Error('Created device could not be read back');
+        return device;
+      }
+
+      assertUniqueAddress(ip);
       const result = run(`
-        INSERT INTO devices (uuid, device_id, name, ip, firmware, username, password, added_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO devices (uuid, protocol, device_id, kind, port, name, ip, firmware, username, password, added_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `, [
         randomUUID(),
-        parsed.deviceId,
+        'vuesp',
+        Number(parsed.deviceId),
+        parsed.kind ?? 'esp',
+        parsed.port ?? 80,
         name,
         ip,
         JSON.stringify(parsed.firmware ?? []),
@@ -200,20 +254,29 @@ export const createDeviceRepository = async ({
       const parsed = parseDeviceUpdateInput(input);
       const updated = { ...current, ...parsed };
       const { name, ip } = validateNameAndAddress(updated.name, updated.ip);
+
+      if (current.protocol === 'phone') {
+        run(
+          'UPDATE devices SET name = ?, ip = ?, kind = ?, port = ? WHERE id = ?',
+          [name, ip, 'phone', updated.port, Number(id)],
+        );
+        return getById(id);
+      }
+
       assertUniqueAddress(ip, id);
       if (Object.hasOwn(parsed, 'password')) {
         const password = parsed.password ? secretProvider.encrypt(parsed.password) : null;
         run(`
           UPDATE devices
-          SET name = ?, ip = ?, username = ?, password = ?
+          SET name = ?, ip = ?, kind = ?, port = ?, username = ?, password = ?
           WHERE id = ?
-        `, [name, ip, updated.username, password, Number(id)]);
+        `, [name, ip, updated.kind, updated.port, updated.username, password, Number(id)]);
       } else {
         run(`
           UPDATE devices
-          SET name = ?, ip = ?, username = ?
+          SET name = ?, ip = ?, kind = ?, port = ?, username = ?
           WHERE id = ?
-        `, [name, ip, updated.username, Number(id)]);
+        `, [name, ip, updated.kind, updated.port, updated.username, Number(id)]);
       }
       return getById(id);
     },
@@ -229,7 +292,11 @@ export const createDeviceRepository = async ({
       const row = rows('SELECT * FROM devices WHERE id = ? AND deleted_at IS NOT NULL', [Number(id)])[0];
       if (!row) return null;
       const device = toDevice(row);
-      assertUniqueAddress(device.ip, device.id);
+      if (device.protocol === 'phone') {
+        assertUniquePhoneKey(String(device.deviceId), device.id);
+      } else {
+        assertUniqueAddress(device.ip, device.id);
+      }
       run('UPDATE devices SET deleted_at = NULL WHERE id = ?', [device.id]);
       return device;
     },

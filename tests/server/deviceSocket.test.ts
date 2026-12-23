@@ -11,9 +11,6 @@ class FakeDeviceManager extends EventEmitter implements IDeviceConnectionManager
 
   connection(): void {}
   disconnection(): void {}
-  getMenu(): unknown[] {
-    return [];
-  }
   getList(): unknown[] {
     return [];
   }
@@ -117,6 +114,36 @@ test('reports the current stopped service status to a new socket', () => {
 
   assert.deepEqual(statusEvents, [{ running: false }]);
   detach();
+});
+
+test('pushes a fresh object snapshot when a device is removed from the registry', async () => {
+  const manager = new FakeDeviceManager();
+  const runtime = new DeviceRuntime({
+    loadDevices: async () => [],
+    createConnections: () => manager,
+  });
+  await runtime.start();
+
+  const { ObjectRegistry } = await import('@core/application/objectRegistry.ts');
+  const registry = new ObjectRegistry();
+  registry.upsertDevice({ deviceId: 'uuid-1', name: 'BMS', ip: '192.0.2.7', online: true });
+  registry.upsertDevice({ deviceId: 'uuid-2', name: 'Lamp', ip: '192.0.2.8', online: true });
+
+  const io = new FakeSocketIO();
+  const detach = socketDevice(io as unknown as SocketIOServer, runtime, registry);
+  const socket = new EventEmitter();
+  const snapshots: Array<{ devices: Array<{ deviceId: string }> }> = [];
+  socket.on('objects:snapshot', payload => snapshots.push(payload));
+
+  io.emit('connection', socket);
+  assert.deepEqual(snapshots[0]?.devices.map(device => device.deviceId).sort(), ['uuid-1', 'uuid-2']);
+
+  registry.removeDevice('uuid-1');
+  assert.equal(snapshots.length, 2);
+  assert.deepEqual(snapshots[1]?.devices.map(device => device.deviceId), ['uuid-2']);
+
+  detach();
+  await runtime.stop();
 });
 
 test('pushes object snapshots and entity deltas to a new socket', async () => {

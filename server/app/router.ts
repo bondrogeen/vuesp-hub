@@ -31,7 +31,6 @@ import type { AuditLog } from '@server/modules/audit/application/auditLog.ts';
 import type { UpdateManager } from '@server/modules/update/application/updateManager.ts';
 import type { AdapterManager } from '@server/modules/adapters/application/adapterManager.ts';
 import { createAdapterRouter } from '@server/modules/adapters/api/adapterRoutes.ts';
-import { createInformersRouter } from '@server/modules/informers/api/informerDisplayRoutes.ts';
 import { createDashboardPreviewRouter } from '@server/modules/dashboardPreview/api/dashboardPreviewRoutes.ts';
 
 export const createRouter = ({
@@ -89,7 +88,6 @@ export const createRouter = ({
   }
   if (scripts) router.use('/scripts', createScriptsRouter(scripts, storeModel));
   router.use('/notifications', createNotificationsRouter(storeModel));
-  router.use('/informers', createInformersRouter(storeModel));
   router.use('/dashboard-preview', createDashboardPreviewRouter(storeModel));
   router.use('/modbus', modbusRoutes);
 

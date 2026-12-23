@@ -5,7 +5,6 @@ import type {
   IDeviceCommand,
   IDeviceEventPayload,
   IDeviceListItem,
-  IDeviceMenu,
   IObjectDevice,
   IObjectEntity,
   TTargetedDeviceCommand,
@@ -42,10 +41,6 @@ interface StatusAck {
   message?: string;
 }
 
-interface MenusAck extends StatusAck {
-  menus?: IDeviceMenu[];
-}
-
 interface ListAck extends StatusAck {
   list?: IDeviceListItem[];
 }
@@ -64,7 +59,6 @@ export const useWebSocketStore = defineStore('websocketstore', {
     devices: {} as DeviceState,
     mains: {} as Record<string, TDeviceMain>,
     events: [] as RawDeviceEvent[],
-    menus: [] as IDeviceMenu[],
     list: [] as IDeviceListItem[],
     objectDevices: {} as Record<string, IObjectDevice>,
   }),
@@ -111,7 +105,7 @@ export const useWebSocketStore = defineStore('websocketstore', {
       this.connectionError = '';
       try {
         if (!(await this.statusService())) await this.startService();
-        await Promise.all([this.loadMenusWithRetry(), this.getList()]);
+        await this.getList();
       } catch (error) {
         this.connectionError = error instanceof Error ? error.message : String(error);
       } finally {
@@ -210,39 +204,6 @@ export const useWebSocketStore = defineStore('websocketstore', {
     onSend(comm: string, data?: IDeviceCommand['data']): void {
       this.sendDeviceAll({ comm, data });
     },
-    async loadMenusWithRetry(attempts = 10, delay = 500): Promise<IDeviceMenu[]> {
-      let result: IDeviceMenu[] = [];
-
-      for (let attempt = 0; attempt < attempts; attempt += 1) {
-        try {
-          result = await this.getMenus();
-          if (result.length && result.some(device => (device.menu?.length ?? 0) > 0)) return result;
-        } catch (error) {
-          if (attempt === attempts - 1) throw error;
-        }
-
-        if (attempt < attempts - 1) {
-          await new Promise(resolve => setTimeout(resolve, delay));
-        }
-      }
-
-      return result;
-    },
-    getMenus() {
-      return new Promise<IDeviceMenu[]>((resolve, reject) => {
-        if (!this.socket?.connected) return reject(new Error(translate('errors.deviceServiceNotConnected')));
-        this.socket.timeout(5000).emit('device:menus', {}, (error: Error | null, response?: MenusAck) => {
-          if (error) return reject(error);
-          const { status, menus, message } = response ?? {};
-          if (status === 'success' && menus) {
-            this.menus = menus;
-            resolve(menus);
-          } else {
-            reject(new Error(message || translate('errors.loadMenus')));
-          }
-        });
-      });
-    },
     getList() {
       return new Promise<IDeviceListItem[]>((resolve, reject) => {
         if (!this.socket?.connected) return reject(new Error(translate('errors.deviceServiceNotConnected')));
@@ -266,7 +227,6 @@ export const useWebSocketStore = defineStore('websocketstore', {
           if (error) return reject(error);
           if (response?.status === 'success') {
             this.serviceRunning = true;
-            void this.loadMenusWithRetry().catch(() => undefined);
             void this.getList().catch(() => undefined);
             resolve({ status: 'success' });
           } else reject(new Error(response?.message || translate('errors.startService')));

@@ -1,32 +1,21 @@
 /** WebSocket endpoint used by the Android informer app. */
 export const PHONE_WS_PATH = '/ws/phone';
 
-/** UDP port used by the Android informer announce broadcast. */
-export const PHONE_ANNOUNCE_PORT = 12345;
-
-/** First byte of the Android informer UDP announce packet. */
-export const PHONE_ANNOUNCE_TYPE = 0x02;
-
-/** Hub device id prefix for phones. */
-export const PHONE_DEVICE_PREFIX = 'phone:';
-
 export const PHONE_PROTOCOL_VERSION = 1;
 
-export interface IPhoneAnnouncePayload {
-  v?: number;
-  deviceId: string;
-  name?: string;
-  model?: string;
-}
+/** Highest valid device id: unsigned 32-bit range excludes 0 and 0xffffffff. */
+export const PHONE_DEVICE_ID_MAX = 0xfffffffe;
 
-export interface IDiscoveredPhone {
-  kind: 'phone';
-  deviceId: string;
-  rawId: string;
-  name: string;
-  ip: string;
-  source: 'announce';
-}
+/** Parses a raw unsigned 32-bit phone device id (1..0xfffffffe) into a decimal string. */
+export const parsePhoneDeviceId = (value: unknown): string | null => {
+  const numeric = typeof value === 'number'
+    ? value
+    : typeof value === 'string' && /^\d+$/.test(value.trim())
+      ? Number(value.trim())
+      : Number.NaN;
+  if (!Number.isSafeInteger(numeric) || numeric < 1 || numeric > PHONE_DEVICE_ID_MAX) return null;
+  return String(numeric);
+};
 
 export interface IPhoneBatteryTelemetry {
   level?: number;
@@ -81,7 +70,7 @@ export interface IPhoneSensorsTelemetry {
 export interface IPhoneHelloMessage {
   type: 'hello';
   v?: number;
-  deviceId: string;
+  deviceId: string | number;
   name?: string;
   model?: string;
   android?: string;
@@ -139,18 +128,6 @@ export type TPhoneServerMessage =
   | IPhoneCommandMessage
   | IPhoneErrorResponse
   | IPhonePongMessage;
-
-/** Adds the hub prefix once, even if the raw id already contains it. */
-export const phoneDeviceId = (rawId: string): string => {
-  const id = rawId.trim();
-  return id.startsWith(PHONE_DEVICE_PREFIX) ? id : `${PHONE_DEVICE_PREFIX}${id}`;
-};
-
-/** Strips the hub prefix from a phone id. */
-export const phoneRawId = (deviceId: string): string => {
-  const id = deviceId.trim();
-  return id.startsWith(PHONE_DEVICE_PREFIX) ? id.slice(PHONE_DEVICE_PREFIX.length) : id;
-};
 
 export const isPhoneSocketPath = (pathname: string): boolean =>
   pathname === PHONE_WS_PATH || pathname === `${PHONE_WS_PATH}/`;

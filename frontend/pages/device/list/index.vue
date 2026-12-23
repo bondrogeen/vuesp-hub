@@ -46,116 +46,151 @@
       {{ successMessage }}
     </div>
 
-    <VCard v-if="hasScanned" :title="t('devices.discovered')" class="mb-6" hover>
-      <div v-if="!foundDevices.length && !foundPhones.length" class="py-8 text-center text-sm text-gray-dark-25 dark:text-gray-main">
-        {{ t('devices.noNewDevices') }}
+    <VCard variant="glass" padding="none">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-gray-light-10/70 px-4 py-3 dark:border-white/10">
+        <div class="flex items-center gap-2">
+          <span class="size-2 rounded-full bg-cyan-main" />
+          <span class="text-xs text-gray-dark-25 dark:text-gray-main">{{ t('devices.total', { count: totalCount }) }}</span>
+        </div>
+        <span v-if="hasScanned && !foundDevices.length" class="ml-auto text-xs text-gray-dark-25 dark:text-gray-main">
+          {{ t('devices.noNewDevices') }}
+        </span>
       </div>
 
-      <div v-else class="space-y-4">
-        <ul v-if="foundDevices.length" class="divide-y divide-gray-light-10 dark:divide-gray-dark-30">
-          <li v-for="found in foundDevices" :key="found.ip" class="flex flex-col gap-4 py-4 sm:flex-row sm:items-center sm:justify-between">
-            <div class="min-w-0">
-              <p class="truncate font-medium text-gray-dark-40 dark:text-white">{{ found.name }}</p>
+      <VExpandableList
+        :items="listItems"
+        :item-key="getItemKey"
+        :expandable="isItemExpandable"
+        item-class="border-b border-gray-light-10/60 last:border-b-0 dark:border-white/5"
+      >
+        <template #row="{ item }">
+          <div v-if="item.kind === 'registered'" class="flex items-center gap-3 px-4 py-4">
+            <span class="size-2 shrink-0 rounded-full" :class="getStatus(item.device, devices)" />
+
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <a
+                  v-if="item.device.ip"
+                  :href="getDeviceWebUrl(item.device.ip, item.device.port)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  :title="getDeviceWebUrl(item.device.ip, item.device.port)"
+                  class="truncate font-medium text-gray-dark-40 transition-colors hover:text-cyan-main hover:underline dark:text-white"
+                >
+                  {{ item.device.name }}
+                </a>
+                <span v-else class="truncate font-medium text-gray-dark-40 dark:text-white">{{ item.device.name }}</span>
+              </div>
               <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-gray-dark-25 dark:text-gray-main">
-                <span>{{ found.ip }}</span>
+                <a
+                  v-if="item.device.ip"
+                  :href="getDeviceWebUrl(item.device.ip, item.device.port)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  :title="getDeviceWebUrl(item.device.ip, item.device.port)"
+                  class="truncate transition-colors hover:text-cyan-main hover:underline"
+                >
+                  {{ item.device.ip }}
+                </a>
+                <span v-else class="truncate">—</span>
                 <span class="text-gray-light-10 dark:text-gray-dark-30">·</span>
-                <span>{{ t('devices.deviceId', { id: found.deviceId }) }}</span>
+                <span class="truncate">{{ t('devices.deviceId', { id: item.device.deviceId }) }}</span>
                 <span class="text-gray-light-10 dark:text-gray-dark-30">·</span>
-                <span>{{ t('devices.firmware', { version: formatFirmware(found.firmware) }) }}</span>
+                <span class="truncate">{{ getKindLabel(item.device.kind) }}</span>
+                <span class="text-gray-light-10 dark:text-gray-dark-30">·</span>
+                <span class="truncate">{{ t('devices.port', { port: item.device.port }) }}</span>
               </p>
-              <p v-if="isLegacyIdRegistered(found)" class="mt-1 text-xs text-amber-700 dark:text-amber-300">
+            </div>
+
+            <div class="flex shrink-0 items-center justify-end">
+              <VDropdown left="unset" right="0" top="0">
+                <template #activator="{ on }">
+                  <VButton
+                    type="icon"
+                    color="gray"
+                    class="flex"
+                    :title="t('devices.actions')"
+                    :aria-label="t('devices.actions')"
+                    @click.stop="on.click($event)"
+                  >
+                    <VIcon name="more" class="size-5" />
+                  </VButton>
+                </template>
+
+                <VList :items="getListMenu()" @click="onMenu($event, item.device)" />
+              </VDropdown>
+            </div>
+          </div>
+
+          <div v-else class="flex items-center gap-3 px-4 py-4">
+            <span class="size-2 shrink-0 rounded-full bg-amber-main" />
+
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <a
+                  v-if="item.device.ip"
+                  :href="getDiscoveredWebUrl(item.device)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  :title="getDiscoveredWebUrl(item.device)"
+                  class="truncate font-medium text-gray-dark-40 transition-colors hover:text-cyan-main hover:underline dark:text-white"
+                >
+                  {{ item.device.name }}
+                </a>
+                <span v-else class="truncate font-medium text-gray-dark-40 dark:text-white">{{ item.device.name }}</span>
+                <VBadge color="amber" variant="soft" size="sm">{{ t('devices.notAdded') }}</VBadge>
+              </div>
+              <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-gray-dark-25 dark:text-gray-main">
+                <a
+                  v-if="item.device.ip"
+                  :href="getDiscoveredWebUrl(item.device)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  :title="getDiscoveredWebUrl(item.device)"
+                  class="truncate transition-colors hover:text-cyan-main hover:underline"
+                >
+                  {{ item.device.ip }}
+                </a>
+                <span v-else class="truncate">—</span>
+                <span class="text-gray-light-10 dark:text-gray-dark-30">·</span>
+                <span>{{ t('devices.deviceId', { id: item.device.deviceId }) }}</span>
+                <span class="text-gray-light-10 dark:text-gray-dark-30">·</span>
+                <span>{{ getKindLabel(item.device.kind) }}</span>
+                <span class="text-gray-light-10 dark:text-gray-dark-30">·</span>
+                <span>{{ t('devices.port', { port: item.device.port }) }}</span>
+                <span class="text-gray-light-10 dark:text-gray-dark-30">·</span>
+                <span>{{ t('devices.firmware', { version: formatFirmware(item.device.firmware) }) }}</span>
+              </p>
+              <p v-if="isLegacyIdRegistered(item.device)" class="mt-1 text-xs text-amber-700 dark:text-amber-300">
                 {{ t('devices.legacyWarning') }}
               </p>
             </div>
 
-            <VButton color="blue" class="shrink-0" @click="openAddDialog(found)">{{ t('devices.addToHub') }}</VButton>
-          </li>
-        </ul>
-
-        <div v-if="foundPhones.length">
-          <p class="pb-2 text-xs font-semibold uppercase tracking-wide text-gray-main">{{ t('devices.discoveredPhones') }}</p>
-          <ul class="divide-y divide-gray-light-10 dark:divide-gray-dark-30">
-            <li v-for="phone in foundPhones" :key="phone.deviceId" class="flex flex-col gap-4 py-4 sm:flex-row sm:items-center sm:justify-between">
-              <div class="min-w-0">
-                <p class="truncate font-medium text-gray-dark-40 dark:text-white">{{ phone.name }}</p>
-                <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-gray-dark-25 dark:text-gray-main">
-                  <span>{{ phone.ip }}</span>
-                  <span class="text-gray-light-10 dark:text-gray-dark-30">·</span>
-                  <span>{{ t('devices.phoneInformer') }}</span>
-                </p>
-              </div>
-
-              <VButton color="blue" class="shrink-0" @click="openInformer(phone)">
-                {{ isKnownPhone(phone) ? t('informers.settings') : t('common.open') }}
+            <div class="flex shrink-0 items-center justify-end">
+              <VButton
+                type="icon"
+                color="blue"
+                :title="t('devices.addToHub')"
+                :aria-label="t('devices.addToHub')"
+                @click="openAddDialog(item.device)"
+              >
+                <VIcon name="add" class="size-4" />
               </VButton>
-            </li>
-          </ul>
-        </div>
-      </div>
-    </VCard>
-
-    <section class="space-y-3">
-      <div class="flex justify-end">
-        <span class="text-xs text-gray-dark-25 dark:text-gray-main">{{ t('devices.total', { count: registeredDevices.length }) }}</span>
-      </div>
-
-      <div v-if="isLoading" class="py-10 text-center text-sm text-gray-dark-25 dark:text-gray-main">
-        {{ t('common.refreshing') }}
-      </div>
-
-      <div v-else-if="!registeredDevices.length" class="py-10 text-center">
-        <p class="text-sm font-medium text-gray-dark-40 dark:text-white">{{ t('devices.emptyTitle') }}</p>
-        <p class="mt-1 text-sm text-gray-dark-25 dark:text-gray-main">{{ t('devices.emptyHint') }}</p>
-      </div>
-
-      <template v-else>
-        <div class="hidden md:block">
-          <VTable :headers="headers" :items="registeredDevices">
-            <template #status="{ item }">
-              <div class="h-5 w-1 rounded-full" :class="getStatus(item, devices)"></div>
-            </template>
-
-            <template #name="{ item }">
-              <span class="font-medium text-gray-dark-40 dark:text-white">{{ item.name }}</span>
-            </template>
-
-            <template #ip="{ item }">
-              <router-link :to="`/device/${item.ip}/`" class="text-cyan-main hover:underline" @click.stop="">{{ item.ip }}</router-link>
-            </template>
-
-            <template #action="{ item }">
-              <div class="flex justify-end">
-                <VDropdown left="unset" right="0" top="0">
-                  <template #activator="{ on }">
-                    <VButton type="icon" color="gray" class="flex" @click.stop="on.click($event)">
-                      <VIcon name="more" class="size-5" />
-                    </VButton>
-                  </template>
-
-                  <VList :items="getListMenu()" @click="onMenu($event, item)" />
-                </VDropdown>
-              </div>
-            </template>
-          </VTable>
-        </div>
-
-        <ul class="divide-y divide-gray-light-10 md:hidden dark:divide-gray-dark-30">
-          <li v-for="item in registeredDevices" :key="item.id" class="flex items-center gap-3 py-4">
-            <span class="h-8 w-1 shrink-0 rounded-full" :class="getStatus(item, devices)"></span>
-
-            <div class="min-w-0 flex-1">
-              <p class="truncate font-medium text-gray-dark-40 dark:text-white">{{ item.name }}</p>
-              <p class="mt-1 truncate text-sm text-gray-dark-25 dark:text-gray-main">{{ item.ip }} · {{ t('devices.shortId', { id: item.deviceId }) }}</p>
             </div>
+          </div>
+        </template>
 
-            <router-link :to="`/device/${item.ip}/`" class="rounded-md px-2 py-1 text-sm font-medium text-cyan-main hover:bg-blue-50 dark:hover:bg-blue-950/40">{{ t('common.open') }}</router-link>
-            <button type="button" :disabled="removingId === item.id" class="rounded-md px-2 py-1 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-40 dark:text-red-400 dark:hover:bg-red-950/40" @click="confirmRemove(item)">
-              {{ removingId === item.id ? t('common.removing') : t('common.remove') }}
-            </button>
-          </li>
-        </ul>
-      </template>
-    </section>
+        <template #empty>
+          <div class="px-4 py-10 text-center">
+            <p v-if="isLoading" class="text-sm text-gray-dark-25 dark:text-gray-main">{{ t('common.refreshing') }}</p>
+            <template v-else>
+              <p class="text-sm font-medium text-gray-dark-40 dark:text-white">{{ t('devices.emptyTitle') }}</p>
+              <p class="mt-1 text-sm text-gray-dark-25 dark:text-gray-main">{{ t('devices.emptyHint') }}</p>
+            </template>
+          </div>
+        </template>
+      </VExpandableList>
+    </VCard>
 
     <AppDialog v-if="selectedDevice" :title="t('devices.addDialogTitle')" size="sm" @close="selectedDevice = null">
       <DialogAddDevice :device="selectedDevice" @add="addDevice" />
@@ -164,39 +199,30 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { storeToRefs } from 'pinia';
-import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
-import { BlockBreadcrumb as VBreadcrumb, VButton, VDropdown, VList, VTable, VIcon, VCard } from 'vuesp-components/components';
+import { BlockBreadcrumb as VBreadcrumb, VBadge, VButton, VCard, VDropdown, VExpandableList, VIcon, VList } from 'vuesp-components/components';
 
 import AppDialog from '@/components/app/AppDialog.vue';
 import DialogAddDevice from '@/components/device/DialogAddDevice.vue';
 import { useAppStore } from '@/stores/AppStore';
 import { useWebSocketStore } from '@/stores/WebSocketStore';
 import { api } from '@/utils/helpers.ts';
-import type { TDeviceFormInput, IDeviceRecord, IDiscoveredDevice, IDiscoveredPhone } from '@/types';
-import type { IDeviceListMenu, IDeviceTableHeader } from './types.ts';
+import { mergeDiscoveredDevices } from '@/utils/deviceDiscovery.ts';
+import { getDeviceWebUrl } from '@/utils/deviceUrl.ts';
+import type { TDeviceFormInput, TDeviceKind, TDeviceWithProtocol, IDiscoveredDevice } from '@/types';
+import type { IDeviceListMenu, TDeviceListItem } from './types.ts';
 import { DeviceListAction } from './types.ts';
 
 const webSocketStore = useWebSocketStore();
 const appStore = useAppStore();
-const router = useRouter();
 const { t } = useI18n();
 const { devices, serviceRunning, objectDevices } = storeToRefs(webSocketStore);
 
-const headers: IDeviceTableHeader[] = [
-  { key: 'status', name: '', className: 'w-8' },
-  { key: 'name', name: t('devices.tableName'), className: '' },
-  { key: 'ip', name: t('devices.tableIp'), className: '' },
-  { key: 'deviceId', name: t('devices.tableId'), className: '' },
-  { key: 'action', name: '', className: '' },
-];
-
-const registeredDevices = ref<IDeviceRecord[]>([]);
+const registeredDevices = ref<TDeviceWithProtocol[]>([]);
 const foundDevices = ref<IDiscoveredDevice[]>([]);
-const foundPhones = ref<IDiscoveredPhone[]>([]);
-const selectedDevice = ref<IDiscoveredDevice | null>(null);
+const selectedDevice = ref<Partial<TDeviceFormInput> | null>(null);
 const isLoading = ref(false);
 const isScanning = ref(false);
 const hasScanned = ref(false);
@@ -208,14 +234,29 @@ const formatFirmware = (version: number[]): string =>
   version.length && version.some(value => value !== 0) ? version.join('.') : t('common.unknown');
 
 const isLegacyIdRegistered = (device: IDiscoveredDevice): boolean =>
-  registeredDevices.value.some(saved => saved.deviceId === device.deviceId);
+  registeredDevices.value.some(saved =>
+    saved.protocol !== 'phone'
+    && saved.kind === device.kind
+    && saved.port === device.port
+    && String(saved.deviceId) === String(device.deviceId),
+  );
 
-const isDiscoveredPhone = (device: IDiscoveredDevice | IDiscoveredPhone): device is IDiscoveredPhone =>
-  'kind' in device && device.kind === 'phone';
+const isPhoneRecord = (device: TDeviceWithProtocol): boolean => device.protocol === 'phone';
 
-const isKnownPhone = (phone: IDiscoveredPhone): boolean => Boolean(objectDevices.value[phone.deviceId]);
+const getKindLabel = (kind: TDeviceKind): string => {
+  if (kind === 'android') return t('devices.kindAndroid');
+  if (kind === 'phone') return t('devices.kindPhone');
+  return t('devices.kindEsp');
+};
 
-const getStatus = (device: IDeviceRecord, states: Record<string, unknown>): string => {
+const getDiscoveredWebUrl = (device: IDiscoveredDevice): string =>
+  getDeviceWebUrl(device.ip, device.port);
+
+const getStatus = (device: TDeviceWithProtocol, states: Record<string, unknown>): string => {
+  if (isPhoneRecord(device)) {
+    const online = Boolean(objectDevices.value[String(device.deviceId)]?.online);
+    return online ? 'bg-emerald-500' : 'bg-red-500';
+  }
   const state = (states[device.uuid] ?? states[device.ip] ?? states[String(device.deviceId)]) as
     | { PING?: { delta?: number } }
     | undefined;
@@ -223,16 +264,46 @@ const getStatus = (device: IDeviceRecord, states: Record<string, unknown>): stri
   return delta > 5000 ? 'bg-red-500' : 'bg-emerald-500';
 };
 
+const isDiscoveredRegistered = (device: IDiscoveredDevice): boolean =>
+  registeredDevices.value.some(saved =>
+    saved.protocol !== 'phone'
+    && saved.kind === device.kind
+    && saved.port === device.port
+    && (saved.ip === device.ip || String(saved.deviceId) === String(device.deviceId)),
+  );
+
+const listItems = computed<TDeviceListItem[]>(() => {
+  return [
+    ...registeredDevices.value.map(device => ({
+      kind: 'registered' as const,
+      key: `registered:${device.id}`,
+      device,
+    })),
+    ...foundDevices.value
+      .filter(device => !isDiscoveredRegistered(device))
+      .map(device => ({
+        kind: 'discovered' as const,
+        key: `discovered:${device.kind}:${device.port}:${device.ip}`,
+        device,
+      })),
+  ];
+});
+
+const totalCount = computed<number>(() => listItems.value.length);
+
+const getItemKey = (item: TDeviceListItem): string => item.key;
+
+const isItemExpandable = (): boolean => false;
+
 const getListMenu = (): IDeviceListMenu[] => [
   { name: t('common.remove'), type: DeviceListAction.REMOVE },
-  { name: t('common.view'), type: DeviceListAction.VIEW },
 ];
 
 const loadRegistry = async (): Promise<void> => {
   isLoading.value = true;
   errorMessage.value = '';
   try {
-    registeredDevices.value = await api.get<IDeviceRecord[]>('/device/');
+    registeredDevices.value = await api.get<TDeviceWithProtocol[]>('/device/');
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : t('devices.errors.load');
   } finally {
@@ -246,12 +317,8 @@ const scanDevices = async (): Promise<void> => {
   errorMessage.value = '';
   successMessage.value = '';
   try {
-    const scanned = await api.get<Array<IDiscoveredDevice | IDiscoveredPhone>>('/device/scan/');
-    const registeredIps = new Set(registeredDevices.value.map(device => device.ip));
-    foundDevices.value = scanned.filter(
-      (device): device is IDiscoveredDevice => !isDiscoveredPhone(device) && !registeredIps.has(device.ip)
-    );
-    foundPhones.value = scanned.filter(isDiscoveredPhone);
+    const scanned = await api.get<IDiscoveredDevice[]>('/device/scan/');
+    foundDevices.value = mergeDiscoveredDevices(scanned, registeredDevices.value);
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : t('devices.errors.scan');
   } finally {
@@ -262,13 +329,6 @@ const scanDevices = async (): Promise<void> => {
 const openAddDialog = (device: IDiscoveredDevice): void => {
   selectedDevice.value = { ...device };
   errorMessage.value = '';
-};
-
-const openInformer = (phone: IDiscoveredPhone): void => {
-  const path = isKnownPhone(phone)
-    ? `/device/informers/${encodeURIComponent(phone.deviceId)}/`
-    : '/device/informers/';
-  void router.push(path);
 };
 
 const restartService = async (): Promise<void> => {
@@ -284,9 +344,13 @@ const addDevice = async (device: TDeviceFormInput): Promise<void> => {
   errorMessage.value = '';
   successMessage.value = '';
   try {
-    const added = await api.post<IDeviceRecord>('/device/', { body: JSON.stringify(device) });
+    const added = await api.post<TDeviceWithProtocol>('/device/', { body: JSON.stringify(device) });
     registeredDevices.value = [...registeredDevices.value, added];
-    foundDevices.value = foundDevices.value.filter(found => found.ip !== added.ip);
+    foundDevices.value = foundDevices.value.filter(found => !(
+      found.kind === added.kind
+      && found.port === added.port
+      && (found.ip === added.ip || String(found.deviceId) === String(added.deviceId))
+    ));
     selectedDevice.value = null;
     successMessage.value = t('devices.messages.added', { name: added.name });
     await restartService();
@@ -295,7 +359,7 @@ const addDevice = async (device: TDeviceFormInput): Promise<void> => {
   }
 };
 
-const removeDevice = async (device: IDeviceRecord): Promise<void> => {
+const removeDevice = async (device: TDeviceWithProtocol): Promise<void> => {
   removingId.value = device.id;
   errorMessage.value = '';
   successMessage.value = '';
@@ -311,7 +375,7 @@ const removeDevice = async (device: IDeviceRecord): Promise<void> => {
   }
 };
 
-const confirmRemove = (device: IDeviceRecord): void => {
+const confirmRemove = (device: TDeviceWithProtocol): void => {
   appStore.setDialog({
     value: true,
     title: t('devices.removeDialog.title'),
@@ -321,13 +385,9 @@ const confirmRemove = (device: IDeviceRecord): void => {
   });
 };
 
-const onMenu = (event: IDeviceListMenu, device: IDeviceRecord): void => {
-  if (event.type === DeviceListAction.REMOVE) {
-    if (removingId.value === null) confirmRemove(device);
-    return;
-  }
-  if (event.type === DeviceListAction.VIEW) {
-    void router.push(`/device/${device.ip}/`);
+const onMenu = (event: IDeviceListMenu, device: TDeviceWithProtocol): void => {
+  if (event.type === DeviceListAction.REMOVE && removingId.value === null) {
+    confirmRemove(device);
   }
 };
 

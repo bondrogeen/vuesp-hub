@@ -116,7 +116,6 @@ test('device transport encodes INFO and forwards declared device state without i
       fetchClient: {
         get: async ({ url }) => {
           if (url.endsWith('/default.json')) return { data: { struct: definition, dashboard: [], menu: [] } };
-          if (url.endsWith('/menu.json')) return { data: [] };
           return { data: [] };
         },
       },
@@ -171,7 +170,6 @@ test('device transport retries after a socket error and ignores later events fro
         get: async ({ url }) => {
           fetchCalls += 1;
           if (url.endsWith('/default.json')) return { data: { struct: definition, dashboard: [], menu: [] } };
-          if (url.endsWith('/menu.json')) return { data: [] };
           return { data: [] };
         },
       },
@@ -206,7 +204,7 @@ test('device transport retries after a socket error and ignores later events fro
 
   currentSocket.emit('open', {});
   await delay(5);
-  assert.equal(fetchCalls, 3);
+  assert.equal(fetchCalls, 2);
 
   const encoder = new VuespStruct();
   encoder.init(definition);
@@ -227,7 +225,6 @@ test('device transport does not send INFO when the device protocol definition is
           if (url.endsWith('/default.json')) {
             return { data: { struct: { enums: { KEY: { INFO: 0 } }, structs: { Info: [{ name: 'key' }] } } } };
           }
-          if (url.endsWith('/menu.json')) return { data: [] };
           return { data: [] };
         },
       },
@@ -284,7 +281,6 @@ test('loads the device dashboard into tile list and tags events with ip and name
         get: async ({ url }) => {
           if (url.includes('/fs?file=/tmp/dashboard.json')) throw new Error('not found');
           if (url.endsWith('/default.json')) return { data: { struct: definition, dashboard, menu: [] } };
-          if (url.endsWith('/menu.json')) return { data: [] };
           return { data: [] };
         },
       },
@@ -304,6 +300,202 @@ test('loads the device dashboard into tile list and tags events with ip and name
   const init = events.find(payload => payload.event === 'init');
   assert.equal(init?.ip, '192.0.2.30');
   assert.equal(init?.name, 'lamp');
+});
+
+test('periodically refreshes the dashboard list and emits list only on changes', async () => {
+  const definition = {
+    enums: { KEY: { INFO: 0 } },
+    structs: {
+      Info: [
+        { name: 'key', type: 'uint8_t' },
+        { name: 'id', type: 'uint32_t' },
+      ],
+    },
+  };
+  const firstDashboard = [{ id: 'device.first', name: 'first', type: 'info', args: ['device.output'] }];
+  const secondDashboard = [{ id: 'device.second', name: 'second', type: 'info', args: ['device.output'] }];
+  let dashboard = firstDashboard;
+  let fetchCalls = 0;
+  const device = new Device(
+    { ip: '192.0.2.31', reconnectDelay: 1000, maxReconnectDelay: 2000, listRefreshTime: 20 },
+    {
+      WebSocketClass: FakeWebSocket,
+      fetchClient: {
+        get: async ({ url }) => {
+          fetchCalls += 1;
+          if (url.includes('/fs?file=/tmp/dashboard.json')) return { data: dashboard };
+          if (url.endsWith('/default.json')) return { data: { struct: definition, dashboard: firstDashboard, menu: [] } };
+          return { data: [] };
+        },
+      },
+    },
+  );
+  devices.push(device);
+  const listEvents: IDeviceEventPayload[] = [];
+  device.on('list', payload => listEvents.push(payload));
+
+  const waitFor = async (condition: () => boolean, timeout = 2000) => {
+    const started = Date.now();
+    while (!condition()) {
+      if (Date.now() - started > timeout) throw new Error('Timed out waiting for condition');
+      await delay(5);
+    }
+  };
+
+  device.connect();
+  FakeWebSocket.instances[0].emit('open', {});
+  await waitFor(() => device.list.length === 1);
+  assert.equal((device.list[0] as { id: string }).id, 'device.first');
+  assert.equal(listEvents.length, 0);
+
+  // Первое периодическое обновление без изменений: запрос идёт, событие не эмитится.
+  const beforeFirstRefresh = fetchCalls;
+  await waitFor(() => fetchCalls > beforeFirstRefresh);
+  await delay(10);
+  assert.equal(listEvents.length, 0);
+  assert.equal((device.list[0] as { id: string }).id, 'device.first');
+
+  // Изменение dashboard-файла эмитит событие list.
+  dashboard = secondDashboard;
+  await waitFor(() => listEvents.length === 1);
+  assert.equal((device.list[0] as { id: string }).id, 'device.second');
+
+  // После disconnect таймер обновления больше не срабатывает.
+  assert.equal(device.disconnect(), true);
+  const afterDisconnect = fetchCalls;
+  await delay(80);
+  assert.equal(fetchCalls, afterDisconnect);
+  assert.equal(listEvents.length, 1);
+});
+
+test('reconnect during a pending list load ignores the stale response and loads the new list', async () => {
+  const definition = {
+    enums: { KEY: { INFO: 0 } },
+    structs: {
+      Info: [
+        { name: 'key', type: 'uint8_t' },
+        { name: 'id', type: 'uint32_t' },
+      ],
+    },
+  };
+  const staleDashboard = [{ id: 'device.stale', name: 'stale', type: 'info', args: ['device.output'] }];
+  const freshDashboard = [{ id: 'device.fresh', name: 'fresh', type: 'info', args: ['device.output'] }];
+  const nextDashboard = [{ id: 'device.next', name: 'next', type: 'info', args: ['device.output'] }];
+  let resolveStale!: (value: { data: unknown }) => void;
+  const staleResponse = new Promise<{ data: unknown }>(resolve => {
+    resolveStale = resolve;
+  });
+  let dashboard = freshDashboard;
+  let fsCalls = 0;
+  let startedStale = false;
+  const device = new Device(
+    { ip: '192.0.2.32', reconnectDelay: 10, maxReconnectDelay: 20, listRefreshTime: 15 },
+    {
+      WebSocketClass: FakeWebSocket,
+      fetchClient: {
+        get: async ({ url }) => {
+          if (url.includes('/fs?file=/tmp/dashboard.json')) {
+            fsCalls += 1;
+            if (fsCalls === 1) {
+              startedStale = true;
+              return staleResponse;
+            }
+            return { data: dashboard };
+          }
+          if (url.endsWith('/default.json')) return { data: { struct: definition, dashboard: staleDashboard, menu: [] } };
+          return { data: [] };
+        },
+      },
+    },
+  );
+  devices.push(device);
+  const listEvents: IDeviceEventPayload[] = [];
+  device.on('list', payload => listEvents.push(payload));
+
+  const waitFor = async (condition: () => boolean, timeout = 2000) => {
+    const started = Date.now();
+    while (!condition()) {
+      if (Date.now() - started > timeout) throw new Error('Timed out waiting for condition');
+      await delay(5);
+    }
+  };
+
+  device.connect();
+  FakeWebSocket.instances[0].emit('open', {});
+  await waitFor(() => startedStale);
+
+  FakeWebSocket.instances[0].emit('close', 1006, Buffer.alloc(0));
+  await waitFor(() => FakeWebSocket.instances.length === 2);
+  FakeWebSocket.instances[1].emit('open', {});
+  await waitFor(() => device.list.length === 1);
+  assert.equal((device.list[0] as { id: string }).id, 'device.fresh');
+
+  resolveStale({ data: staleDashboard });
+  await delay(20);
+  assert.equal((device.list[0] as { id: string }).id, 'device.fresh');
+  assert.equal(listEvents.length, 0);
+
+  // The fresh socket finished its initial load, so periodic refresh is active.
+  dashboard = nextDashboard;
+  await waitFor(() => listEvents.length === 1);
+  assert.equal((device.list[0] as { id: string }).id, 'device.next');
+});
+
+test('connects to the configured HTTP port and brackets IPv6 hosts', async () => {
+  const definition = {
+    enums: { KEY: { INFO: 0 } },
+    structs: {
+      Info: [
+        { name: 'key', type: 'uint8_t' },
+        { name: 'id', type: 'uint32_t' },
+      ],
+    },
+  };
+  const urls: string[] = [];
+  const fetchClient = {
+    get: async ({ url }: { url: string }) => {
+      urls.push(url);
+      if (url.endsWith('/default.json')) return { data: { struct: definition } };
+      return { data: [] };
+    },
+  };
+
+  const android = new Device(
+    { ip: '192.0.2.50', kind: 'android', port: 8080, reconnectDelay: 10, maxReconnectDelay: 20 },
+    { WebSocketClass: FakeWebSocket, fetchClient },
+  );
+  const ipv6 = new Device(
+    { ip: 'fe80::1', port: 8081, reconnectDelay: 10, maxReconnectDelay: 20 },
+    { WebSocketClass: FakeWebSocket, fetchClient },
+  );
+  devices.push(android, ipv6);
+
+  assert.equal(android.kind, 'android');
+  assert.equal(android.port, 8080);
+
+  android.connect();
+  assert.equal(FakeWebSocket.instances[0].address, 'ws://192.0.2.50:8080/esp');
+  FakeWebSocket.instances[0].emit('open', {});
+  await delay(5);
+  assert.ok(urls.includes('http://192.0.2.50:8080/default.json'));
+  assert.ok(urls.includes('http://192.0.2.50:8080/fs?file=/tmp/dashboard.json'));
+
+  ipv6.connect();
+  assert.equal(FakeWebSocket.instances[1].address, 'ws://[fe80::1]:8081/esp');
+  FakeWebSocket.instances[1].emit('open', {});
+  await delay(5);
+  assert.ok(urls.includes('http://[fe80::1]:8081/default.json'));
+  assert.ok(urls.includes('http://[fe80::1]:8081/fs?file=/tmp/dashboard.json'));
+});
+
+test('uses port 80 and the esp kind by default', () => {
+  const device = new Device({ ip: '192.0.2.51' }, { WebSocketClass: FakeWebSocket });
+  devices.push(device);
+
+  assert.equal(device.kind, 'esp');
+  assert.equal(device.port, 80);
+  device.connect();
+  assert.equal(FakeWebSocket.instances[0].address, 'ws://192.0.2.51:80/esp');
 });
 
 test('device identity keeps the registry uuid separate from the numeric device id', () => {

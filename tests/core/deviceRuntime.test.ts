@@ -16,10 +16,6 @@ class FakeDeviceManager extends EventEmitter implements IDeviceConnectionManager
     this.disconnected = true;
   }
 
-  getMenu(): unknown[] {
-    return [];
-  }
-
   getList(): unknown[] {
     return [];
   }
@@ -57,7 +53,6 @@ test('owns connection lifecycle and forwards device events independently of sock
   assert.equal(await runtime.start(), false);
   manager.emit('*', { event: 'message' });
   assert.deepEqual(dataEvents, [{ event: 'message' }]);
-  assert.deepEqual(runtime.getMenu(), []);
   assert.equal(runtime.send('192.0.2.1', 'INFO', {}), true);
 
   manager.emit('*', { event: 'message', id: 123, key: 'INFO', data: { id: 123 } });

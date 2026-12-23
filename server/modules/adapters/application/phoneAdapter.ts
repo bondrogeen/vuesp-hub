@@ -11,8 +11,7 @@ import type {
 import { isRecordValue } from '@root/shared/device.ts';
 import { errorMessage } from '@root/shared/errors.ts';
 import {
-  phoneDeviceId,
-  phoneRawId,
+  parsePhoneDeviceId,
   type IPhoneAccelerometerTelemetry,
   type IPhoneBatteryTelemetry,
   type IPhoneCommandMessage,
@@ -62,7 +61,6 @@ interface IPhoneSession {
 
 interface IPhoneDevice {
   deviceId: string;
-  rawId: string;
   name: string;
   ip?: string;
   online: boolean;
@@ -347,12 +345,11 @@ export class PhoneAdapter implements IDeviceAdapter {
   }
 
   private handleHello(session: IPhoneSession, message: IPhoneHelloMessage): void {
-    const rawId = typeof message.deviceId === 'string' ? phoneRawId(message.deviceId) : '';
-    if (!rawId) {
-      this.sendError(session.transport, 'deviceId is required');
+    const deviceId = parsePhoneDeviceId(message.deviceId);
+    if (!deviceId) {
+      this.sendError(session.transport, 'deviceId must be an unsigned 32-bit integer');
       return;
     }
-    const deviceId = phoneDeviceId(rawId);
     const name = stringValue(message.name)?.trim() || stringValue(message.model)?.trim();
     const remoteAddress = session.meta.remoteAddress ?? session.meta.ip;
 
@@ -369,8 +366,7 @@ export class PhoneAdapter implements IDeviceAdapter {
     if (!device) {
       device = {
         deviceId,
-        rawId,
-        name: name || `Android ${rawId}`,
+        name: name || `Android ${deviceId}`,
         ...(remoteAddress ? { ip: remoteAddress } : {}),
         online: true,
         lastSeen: Date.now(),
@@ -380,7 +376,7 @@ export class PhoneAdapter implements IDeviceAdapter {
       this.devices.set(deviceId, device);
     } else {
       if (name) device.name = name;
-      else if (!device.name) device.name = `Android ${rawId}`;
+      else if (!device.name) device.name = `Android ${deviceId}`;
       if (!device.ip && remoteAddress) device.ip = remoteAddress;
     }
     const previousTransport = device.transport;

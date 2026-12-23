@@ -8,7 +8,6 @@ export const ACCESS_PAGES = [
   'automations',
   'scripts',
   'system',
-  'raw',
   'modbus',
   'cloud',
   'modules',

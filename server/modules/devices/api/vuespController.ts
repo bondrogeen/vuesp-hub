@@ -1,23 +1,19 @@
 import dgram from 'node:dgram';
-import type { IDiscoveredDevice } from '@root/shared/device.ts';
-import { PHONE_ANNOUNCE_PORT, type IDiscoveredPhone } from '@root/shared/phone.ts';
-import {
-  decodePhoneAnnouncement,
-  decodeVuespAnnouncement,
-} from '@server/modules/devices/domain/protocols/vuespDiscovery.ts';
+import { DEVICE_DISCOVERY_PORT, type IDiscoveredDevice } from '@root/shared/device.ts';
+import { decodeVuespAnnouncement } from '@server/modules/devices/domain/protocols/vuespDiscovery.ts';
 
-export type TDiscoveredItem = IDiscoveredDevice | IDiscoveredPhone;
+export type TDiscoveredItem = IDiscoveredDevice;
 
 /**
- * Vuesp devices and Android informers announce themselves periodically on the
- * same UDP port; the hub only listens.
+ * Vuesp devices (ESP and Android) announce themselves periodically on the
+ * discovery UDP port; the hub only listens. Android informers do not announce
+ * themselves and are not part of discovery.
  * The `interval` option is kept for API compatibility with existing callers.
  */
 export const scanDevices = ({ duration = 9000 }: { duration?: number; interval?: number } = {}) =>
   new Promise<TDiscoveredItem[]>((resolve, reject) => {
     const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
     const devices = new Map<string, IDiscoveredDevice>();
-    const phones = new Map<string, IDiscoveredPhone>();
     let scanTimer: ReturnType<typeof setTimeout> | undefined;
     let finished = false;
 
@@ -29,7 +25,7 @@ export const scanDevices = ({ duration = 9000 }: { duration?: number; interval?:
       socket.removeAllListeners('message');
       const settle = () => {
         if (error) reject(error);
-        else resolve([...devices.values(), ...phones.values()]);
+        else resolve([...devices.values()]);
       };
       try {
         socket.close(settle);
@@ -42,18 +38,13 @@ export const scanDevices = ({ duration = 9000 }: { duration?: number; interval?:
     socket.on('message', (message, remote) => {
       try {
         const device = decodeVuespAnnouncement(message, remote.address);
-        if (device) {
-          devices.set(device.ip, device);
-          return;
-        }
-        const phone = decodePhoneAnnouncement(message, remote.address);
-        if (phone) phones.set(phone.deviceId, phone);
+        if (device) devices.set(`${device.kind}:${device.port}:${device.ip}`, device);
       } catch (error) {
         finish(error instanceof Error ? error : new Error(String(error)));
       }
     });
 
-    socket.bind(PHONE_ANNOUNCE_PORT, () => {
+    socket.bind(DEVICE_DISCOVERY_PORT, () => {
       scanTimer = setTimeout(() => finish(), duration);
     });
   });

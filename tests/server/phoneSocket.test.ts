@@ -138,18 +138,18 @@ test('hello over the phone socket registers the device in the adapter', async ()
   try {
     ws = await openClient(`${url}/ws/phone`, { headers: { Authorization: 'Bearer secret' } });
     const collector = createCollector(ws);
-    ws.send(JSON.stringify({ type: 'hello', deviceId: 'sock-1', name: 'Socket phone' }));
+    ws.send(JSON.stringify({ type: 'hello', deviceId: '3001', name: 'Socket phone' }));
     const ack = await collector.next();
     assert.deepEqual(ack, {
       type: 'hello_ack',
-      deviceId: 'phone:sock-1',
+      deviceId: '3001',
       name: 'Socket phone',
     });
 
     const devices = await adapter.listDevices();
     assert.equal(devices.length, 1);
     const device = devices[0]!;
-    assert.equal(device.deviceId, 'phone:sock-1');
+    assert.equal(device.deviceId, '3001');
     assert.equal(device.name, 'Socket phone');
     assert.equal(device.ip, '127.0.0.1');
     assert.equal(device.online, true);
@@ -167,13 +167,13 @@ test('adapter commands travel over the socket and accept command_result', async 
   try {
     ws = await openClient(`${url}/ws/phone?token=secret`);
     const collector = createCollector(ws);
-    ws.send(JSON.stringify({ type: 'hello', deviceId: 'sock-2', name: 'Command phone' }));
+    ws.send(JSON.stringify({ type: 'hello', deviceId: '3002', name: 'Command phone' }));
     const ack = await collector.next();
-    assert.equal(ack.deviceId, 'phone:sock-2');
+    assert.equal(ack.deviceId, '3002');
 
     const execution = adapter.execute({
       requestId: 'cmd-1',
-      deviceId: 'phone:sock-2',
+      deviceId: '3002',
       entityKey: 'screen_brightness',
       value: 55,
     });
@@ -188,10 +188,54 @@ test('adapter commands travel over the socket and accept command_result', async 
     ws.send(JSON.stringify({ type: 'command_result', requestId: 'cmd-1', ok: true }));
     assert.deepEqual(await execution, { ok: true });
 
-    const device = (await adapter.listDevices()).find(item => item.deviceId === 'phone:sock-2');
+    const device = (await adapter.listDevices()).find(item => item.deviceId === '3002');
     const brightness = device?.entities.find(entity => entity.key === 'screen_brightness');
     assert.equal(brightness?.value, 55);
     assert.equal(brightness?.display, '55 %');
+  } finally {
+    ws?.close();
+    if (ws) await waitForClose(ws);
+    await cleanup();
+  }
+});
+
+test('phone socket accepts numeric hello deviceId and rejects invalid ones', async () => {
+  const { url, adapter, cleanup } = await setupServer();
+  let ws: WebSocket | undefined;
+  try {
+    ws = await openClient(`${url}/ws/phone?token=secret`);
+    const collector = createCollector(ws);
+    ws.send(JSON.stringify({ type: 'hello', deviceId: 3004, name: 'Numeric phone' }));
+    const ack = await collector.next();
+    assert.deepEqual(ack, {
+      type: 'hello_ack',
+      deviceId: '3004',
+      name: 'Numeric phone',
+    });
+
+    for (const deviceId of [0, 0xffffffff, '4294967295', 'phone:3005', 'abc', 0x100000000]) {
+      ws.send(JSON.stringify({ type: 'hello', deviceId, name: 'Invalid' }));
+      const error = await collector.next();
+      assert.deepEqual(error, {
+        type: 'error',
+        error: 'deviceId must be an unsigned 32-bit integer',
+      });
+    }
+
+    ws.close();
+    await waitForClose(ws);
+    ws = await openClient(`${url}/ws/phone?token=secret`);
+    const maxCollector = createCollector(ws);
+    ws.send(JSON.stringify({ type: 'hello', deviceId: 0xfffffffe, name: 'Max phone' }));
+    const maxAck = await maxCollector.next();
+    assert.deepEqual(maxAck, {
+      type: 'hello_ack',
+      deviceId: '4294967294',
+      name: 'Max phone',
+    });
+
+    const devices = await adapter.listDevices();
+    assert.deepEqual(devices.map(device => device.deviceId), ['3004', '4294967294']);
   } finally {
     ws?.close();
     if (ws) await waitForClose(ws);
@@ -240,10 +284,10 @@ test('other upgrade paths remain available to other socket handlers', async () =
 
     phoneClient = await openClient(`${url}/ws/phone?token=secret`);
     const collector = createCollector(phoneClient);
-    phoneClient.send(JSON.stringify({ type: 'hello', deviceId: 'other-path-phone' }));
+    phoneClient.send(JSON.stringify({ type: 'hello', deviceId: '3003' }));
     const ack = await collector.next();
-    assert.equal(ack.deviceId, 'phone:other-path-phone');
-    assert.equal((await adapter.listDevices())[0]?.deviceId, 'phone:other-path-phone');
+    assert.equal(ack.deviceId, '3003');
+    assert.equal((await adapter.listDevices())[0]?.deviceId, '3003');
   } finally {
     otherClient?.close();
     phoneClient?.close();

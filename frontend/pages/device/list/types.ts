@@ -1,6 +1,7 @@
+import type { IDiscoveredDevice, TDeviceWithProtocol } from '@/types';
+
 export enum DeviceListAction {
   REMOVE = 1,
-  VIEW = 2,
 }
 
 export interface IDeviceListMenu {
@@ -8,8 +9,16 @@ export interface IDeviceListMenu {
   type?: DeviceListAction;
 }
 
-export interface IDeviceTableHeader {
+export interface IRegisteredDeviceListItem {
+  kind: 'registered';
   key: string;
-  name: string;
-  className: string;
+  device: TDeviceWithProtocol;
 }
+
+export interface IDiscoveredDeviceListItem {
+  kind: 'discovered';
+  key: string;
+  device: IDiscoveredDevice;
+}
+
+export type TDeviceListItem = IRegisteredDeviceListItem | IDiscoveredDeviceListItem;

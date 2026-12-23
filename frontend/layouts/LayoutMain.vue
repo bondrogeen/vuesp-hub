@@ -108,12 +108,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, provide, computed, onMounted, onUnmounted, watch } from 'vue';
+import { ref, provide, computed, onMounted, onUnmounted } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAppStore } from '@/stores/AppStore';
-import { useWebSocketStore } from '@/stores/WebSocketStore';
 
 import { api } from '@/utils/helpers.ts';
 import { getRole, getUsername, isAdmin, logout } from '@/utils/auth.ts';
@@ -124,7 +123,7 @@ import { withTrailingSlash } from '@/utils/path.ts';
 
 import AppDialog from '@/components/app/AppDialog.vue';
 import { AppAside, AppHeader, AppNav, AppNotification, VButton, VDropdown, VIcon } from 'vuesp-components/components';
-import type { IDeviceRecord, IMenuChildType, IMenuItemType, IModuleSummary } from '@/types';
+import type { IMenuChildType, IMenuItemType, IModuleSummary } from '@/types';
 import type { INotification } from 'vuesp-components/types';
 
 const route = useRoute();
@@ -144,22 +143,14 @@ const onLogout = (hide: (event: Event) => void) => {
   void logout();
 };
 
-const webSocketStore = useWebSocketStore();
 const appStore = useAppStore();
 const accessStore = useAccessStore();
 
-const { menus } = storeToRefs(webSocketStore);
 const { dialog, notifications } = storeToRefs(appStore);
 
-const registry = ref<IDeviceRecord[]>([]);
 const installedModules = ref<IModuleSummary[]>([]);
 
-const loadRegistry = async (): Promise<void> => {
-  try {
-    registry.value = await api.get<IDeviceRecord[]>('/device/');
-  } catch {
-    registry.value = [];
-  }
+const loadModules = async (): Promise<void> => {
   try {
     installedModules.value = await api.get<IModuleSummary[]>('/modules');
   } catch {
@@ -171,7 +162,7 @@ const moduleAvailable = (moduleId?: string): boolean =>
   !moduleId || installedModules.value.some(item => item.id === moduleId && item.running);
 
 const getMenu = computed(() => {
-  const groups = createDeviceMenu(menus.value, t, registry.value);
+  const groups = createDeviceMenu(t);
   const overview = groups.find(group => group.key === 'overview');
   overview?.items.push({ name: t('voice.title'), icon: 'speaker' as const, path: '/voice/' });
 
@@ -266,21 +257,17 @@ const headerNotifications = computed<INotification[]>(() => notifications.value.
 })));
 
 const onModulesChanged = (): void => {
-  void loadRegistry();
+  void loadModules();
 };
 
 onMounted(() => {
-  void loadRegistry();
+  void loadModules();
   void accessStore.load(true);
   window.addEventListener('vuesp:modules-changed', onModulesChanged);
 });
 
 onUnmounted(() => {
   window.removeEventListener('vuesp:modules-changed', onModulesChanged);
-});
-
-watch(menus, () => {
-  void loadRegistry();
 });
 
 const sidebarToggle = ref(false);

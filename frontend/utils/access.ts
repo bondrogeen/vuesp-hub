@@ -8,7 +8,6 @@ export const ACCESS_PAGES = [
   { key: 'automations', path: '/automations', label: 'access.pages.automations' },
   { key: 'scripts', path: '/scripts', label: 'access.pages.scripts' },
   { key: 'system', path: '/system', label: 'access.pages.system' },
-  { key: 'raw', path: '/device/raw', label: 'access.pages.raw' },
   { key: 'modbus', path: '/modbus', label: 'access.pages.modbus' },
   { key: 'cloud', path: '/cloud', label: 'access.pages.cloud' },
   { key: 'modules', path: '/modules', label: 'access.pages.modules' },
@@ -26,12 +25,10 @@ export const DEFAULT_ROLE_PAGES: TRolePages = {
   viewer: ['dashboard', 'devices', 'profile'],
 };
 
-/** Most specific paths first: `/device/raw` must win over `/device`. */
+/** Most specific paths first: child paths must win over their parent prefix. */
 export const pageForPath = (path: string): TAccessPage | null => {
   const normalized = (path.split(/[?#]/)[0] || '/').replace(/\/+$/, '') || '/';
   const match = ACCESS_PAGES.find(page => normalized === page.path || normalized.startsWith(`${page.path}/`));
-
-  if (normalized.startsWith('/device/raw')) return 'raw';
   return match?.key ?? null;
 };
 

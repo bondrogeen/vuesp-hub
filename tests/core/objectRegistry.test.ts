@@ -101,6 +101,22 @@ test('upsertEntities merges dirty entities without dropping others', () => {
   assert.equal(registry.getEntity('uuid-1', 'b')?.get?.value, 3);
 });
 
+test('syncEntities removes entities missing from the next dashboard', () => {
+  const registry = new ObjectRegistry();
+  registry.upsertDevice({ deviceId: 'uuid-1', name: 'BMS', ip: '192.0.2.5', online: true });
+  registry.syncEntities('uuid-1', [
+    entityFromTile(tile({ id: 'a', value: 1, valueTo: '1' }), { deviceId: 'uuid-1', online: true }, 100),
+    entityFromTile(tile({ id: 'b', value: 2, valueTo: '2' }), { deviceId: 'uuid-1', online: true }, 100),
+  ]);
+
+  registry.syncEntities('uuid-1', [
+    entityFromTile(tile({ id: 'a', value: 1, valueTo: '1' }), { deviceId: 'uuid-1', online: true }, 100),
+  ]);
+
+  assert.deepEqual(registry.listEntities('uuid-1').map(entity => entity.key), ['a']);
+  assert.equal(registry.getEntity('uuid-1', 'b'), null);
+});
+
 test('changing the device IP keeps the same device and entity identity', () => {
   const registry = new ObjectRegistry();
   registry.upsertDevice({ deviceId: 'uuid-1', name: 'BMS', ip: '192.0.2.10', online: true });
@@ -128,4 +144,43 @@ test('upsertDevice emits only when device details change', () => {
   } finally {
     unsubscribe();
   }
+});
+
+test('preserves device source through upsert, snapshot and restore', () => {
+  const registry = new ObjectRegistry();
+  registry.upsertDevice({
+    deviceId: '1001',
+    source: 'adapter:phone',
+    name: 'Phone',
+    ip: '192.0.2.20',
+    online: true,
+  });
+  assert.equal(registry.getDevice('1001')?.source, 'adapter:phone');
+
+  // Upserts that omit source keep the previous value.
+  registry.upsertDevice({ deviceId: '1001', name: 'Phone renamed', ip: '192.0.2.20', online: true });
+  assert.equal(registry.getDevice('1001')?.source, 'adapter:phone');
+
+  const snapshot = registry.snapshot();
+  assert.equal(snapshot[0]?.source, 'adapter:phone');
+
+  const restored = new ObjectRegistry();
+  restored.restore({
+    schemaVersion: 1,
+    savedAt: 100,
+    devices: snapshot.map(device => ({
+      ...device,
+      entities: [...device.entities.values()],
+    })),
+  });
+  assert.equal(restored.getDevice('1001')?.source, 'adapter:phone');
+
+  restored.upsertDevice({
+    deviceId: '1001',
+    source: 'vuesp',
+    name: 'Phone renamed',
+    ip: '192.0.2.20',
+    online: true,
+  });
+  assert.equal(restored.getDevice('1001')?.source, 'vuesp');
 });

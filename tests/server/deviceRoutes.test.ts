@@ -60,6 +60,10 @@ test('device API preserves resource response shapes and returns stable validatio
     assert.equal(created.status, 201);
     const record = await created.json();
     assert.equal(record.name, body.name);
+    assert.equal(record.protocol, 'vuesp');
+    assert.equal(record.kind, 'esp');
+    assert.equal(record.port, 80);
+    assert.equal(record.deviceId, 123);
     assert.equal('password' in record, false);
     assert.equal('username' in record, false);
 
@@ -71,6 +75,104 @@ test('device API preserves resource response shapes and returns stable validatio
     assert.equal(duplicate.status, 409);
     assert.deepEqual(await duplicate.json(), {
       error: 'A device at this IP address is already registered',
+    });
+  } finally {
+    await api.close();
+    repository.close();
+  }
+});
+
+test('device API creates a phone record and reports duplicate phone IDs as conflicts', async () => {
+  const repository = await createDeviceRepository({ databasePath: ':memory:', secretProvider });
+  const api = await startApi(async () => repository);
+  try {
+    const body = {
+      protocol: 'phone',
+      deviceId: 1001,
+      ip: '192.0.2.42',
+      name: 'Pixel',
+    };
+    const created = await fetch(api.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    assert.equal(created.status, 201);
+    const record = await created.json();
+    assert.equal(record.protocol, 'phone');
+    assert.equal(record.kind, 'phone');
+    assert.equal(record.port, 8080);
+    assert.equal(record.deviceId, '1001');
+    assert.equal(record.ip, '192.0.2.42');
+    assert.equal(record.name, 'Pixel');
+    assert.deepEqual(record.firmware, []);
+    assert.equal('password' in record, false);
+    assert.equal('username' in record, false);
+
+    const duplicate = await fetch(api.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...body, deviceId: '1001', ip: '192.0.2.43' }),
+    });
+    assert.equal(duplicate.status, 409);
+    assert.deepEqual(await duplicate.json(), {
+      error: 'A phone with this ID is already registered',
+    });
+
+    const max = await fetch(api.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ protocol: 'phone', deviceId: 0xfffffffe, ip: '192.0.2.45', name: 'Max' }),
+    });
+    assert.equal(max.status, 201);
+    assert.equal((await max.json()).deviceId, '4294967294');
+
+    for (const deviceId of [0, 0xffffffff, '4294967295', 'phone:1001', 'abc', 0x100000000]) {
+      const invalid = await fetch(api.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ protocol: 'phone', deviceId, ip: '192.0.2.44', name: 'Invalid' }),
+      });
+      assert.equal(invalid.status, 400, `expected 400 for phone deviceId ${String(deviceId)}`);
+      assert.deepEqual(await invalid.json(), {
+        error: 'Phone device ID must be an unsigned 32-bit integer',
+      });
+    }
+  } finally {
+    await api.close();
+    repository.close();
+  }
+});
+
+test('device API creates a discovered android device with its announce port', async () => {
+  const repository = await createDeviceRepository({ databasePath: ':memory:', secretProvider });
+  const api = await startApi(async () => repository);
+  try {
+    const created = await fetch(api.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 77,
+        kind: 'android',
+        port: 8080,
+        ip: '192.0.2.46',
+        name: 'Android device',
+      }),
+    });
+    assert.equal(created.status, 201);
+    const record = await created.json();
+    assert.equal(record.kind, 'android');
+    assert.equal(record.port, 8080);
+    assert.equal(record.protocol, 'vuesp');
+
+    const invalidPort = await fetch(api.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceId: 78, port: 0, ip: '192.0.2.47', name: 'Bad port' }),
+    });
+    assert.equal(invalidPort.status, 400);
+    assert.deepEqual(await invalidPort.json(), {
+      error: 'Port must be an integer between 1 and 65535',
     });
   } finally {
     await api.close();

@@ -1,7 +1,6 @@
-import { Router, raw } from 'express';
+import { Router } from 'express';
 import { scanDevices, type TDiscoveredItem } from './vuespController.ts';
 import type { IDeviceRepository } from '@server/modules/devices/infrastructure/deviceRepository.ts';
-import { proxyDeviceHttp } from '@server/modules/devices/application/deviceHttpProxy.ts';
 import { sendApiError, sendApiFailure } from '@shared/http/apiResponse.ts';
 
 const parseDeviceRecordId = (value: string): number => {
@@ -11,10 +10,19 @@ const parseDeviceRecordId = (value: string): number => {
   return id;
 };
 
-const sendDeviceFailure = (response: Parameters<typeof sendApiFailure>[0], error: unknown) =>
-  sendApiFailure(response, error, 'Device API request', {
+const sendDeviceFailure = (response: Parameters<typeof sendApiFailure>[0], error: unknown) => {
+  if (
+    error instanceof Error &&
+    'code' in error &&
+    error.code === 'SQLITE_CONSTRAINT_UNIQUE' &&
+    error.message
+  ) {
+    return sendApiError(response, 409, error.message);
+  }
+  return sendApiFailure(response, error, 'Device API request', {
     conflictMessage: 'A device at this IP address is already registered',
   });
+};
 
 export const createVuespRouter = (getDeviceModel: () => Promise<IDeviceRepository>) => {
   const router = Router();
@@ -47,47 +55,6 @@ export const createVuespRouter = (getDeviceModel: () => Promise<IDeviceRepositor
       res.json(model.getAllDeleted());
     } catch (error) {
       return sendDeviceFailure(res, error);
-    }
-  });
-
-  router.all('/:id/http/*url', raw({ type: 'multipart/form-data', limit: '20mb' }), async (req, res) => {
-    try {
-      const id = parseDeviceRecordId(req.params.id);
-      const model = await getDeviceModel();
-      const device = model.getById(id, { includeCredentials: true });
-      if (!device) return res.status(404).json({ error: 'Device not found' });
-
-      const host = device.ip.includes(':') ? `[${device.ip}]` : device.ip;
-      const path = `/${[req.params.url].flat().join('/')}`;
-      const queryParams = new URLSearchParams();
-      for (const [name, value] of Object.entries(req.query)) {
-        for (const item of Array.isArray(value) ? value : [value]) {
-          if (item !== undefined) queryParams.append(name, String(item));
-        }
-      }
-      const query = queryParams.toString();
-      const contentType = typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : undefined;
-      const result = await proxyDeviceHttp(
-        {
-          origin: `http://${host}`,
-          username: device.username,
-          password: device.password,
-        },
-        {
-          method: req.method,
-          path,
-          ...(query ? { query } : {}),
-          ...(req.body === undefined ? {} : { body: req.body }),
-          ...(contentType ? { contentType } : {}),
-        },
-      );
-
-      res.status(result.status);
-      for (const [name, value] of Object.entries(result.headers)) res.setHeader(name, value);
-      return res.send(result.body);
-    } catch (error) {
-      if (error instanceof TypeError) return sendApiError(res, 400, error.message);
-      return sendApiError(res, 502, 'Device HTTP request failed');
     }
   });
 

@@ -6,7 +6,7 @@ import { markRaw } from 'vue';
 import { useWebSocketStore } from '@/stores/WebSocketStore.ts';
 
 type Listener = (data?: unknown) => void;
-type FakeAck = (error: Error | null, response?: { status?: string; message?: string; menus?: unknown[]; list?: unknown[]; running?: boolean }) => void;
+type FakeAck = (error: Error | null, response?: { status?: string; message?: string; list?: unknown[]; running?: boolean }) => void;
 
 const createSocket = () => {
   const listeners = new Map<string, Listener>();
@@ -35,7 +35,6 @@ const createSocket = () => {
         running = false;
         callback(null, { status: 'success' });
       }
-      if (event === 'device:menus') callback(null, { status: 'success', menus: [] });
       if (event === 'device:list') callback(null, { status: 'success', list: [] });
     },
     connect() {
@@ -54,8 +53,8 @@ test('initializes the device service and reuses it when the socket reconnects', 
 
   await store.initializeConnection();
   assert.equal(socket.events.filter(event => event === 'service:start').length, 1);
+  assert.equal(socket.events.includes('device:menus'), false);
   assert.equal(store.serviceRunning, true);
-  assert.deepEqual(store.menus, []);
   assert.deepEqual(store.list, []);
 
   await store.initializeConnection();

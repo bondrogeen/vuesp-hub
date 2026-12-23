@@ -76,6 +76,7 @@ export const attachVuespObjects = (
   const online = new Map<string, boolean>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const dirtyPaths = new Map<string, Set<string>>();
+  const ownedDeviceIds = new Set<string>();
 
   const changedPath = (payload: IDeviceEvent): string | null => {
     const key = String((payload as IDeviceEvent & { key?: unknown }).key ?? '').toUpperCase();
@@ -125,12 +126,14 @@ export const attachVuespObjects = (
       registry.upsertDevice({
         deviceId,
         ...(entry.id === undefined ? {} : { legacyId: entry.id }),
+        source: 'vuesp',
         name: entry.name,
         ip: entry.ip,
         online: isOnline,
       });
       if (paths?.size) registry.upsertEntities(deviceId, entities);
       else registry.syncEntities(deviceId, entities);
+      ownedDeviceIds.add(deviceId);
     } catch {
       // A broken dashboard must not take down the device transport.
     }
@@ -191,6 +194,10 @@ export const attachVuespObjects = (
     }
     online.set(deviceId, next);
 
+    if (payload.event === 'list') {
+      schedule(payload, true);
+      return;
+    }
     if (payload.event === 'close' || payload.event === 'error') {
       schedule(payload, true);
       return;
@@ -206,7 +213,24 @@ export const attachVuespObjects = (
     }
   };
 
+  const onStatus = (running: unknown): void => {
+    if (running !== true) return;
+    let list: IListEntry[];
+    try {
+      list = runtime.getList() as IListEntry[];
+    } catch {
+      return;
+    }
+    const active = new Set(list.map(entry => String(entry.uuid ?? entry.id ?? entry.ip)));
+    for (const deviceId of [...ownedDeviceIds]) {
+      if (active.has(deviceId)) continue;
+      registry.removeDevice(deviceId);
+      ownedDeviceIds.delete(deviceId);
+    }
+  };
+
   runtime.on('data', onData);
+  runtime.on('status', onStatus);
   const unsubscribe = registry.subscribe(change => {
     if (change.type === 'entity') onChange?.(`${change.deviceId}/${change.entityKey}`);
   });
@@ -215,6 +239,7 @@ export const attachVuespObjects = (
     registry,
     detach: () => {
       runtime.off('data', onData);
+      runtime.off('status', onStatus);
       unsubscribe();
       for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();

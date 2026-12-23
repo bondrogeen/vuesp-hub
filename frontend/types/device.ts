@@ -1,6 +1,6 @@
 import type { IDashboardItem } from 'vuesp-dashboard-core';
 
-import type { IDeviceCreateInput, IDeviceRecord } from '@root/shared/device.ts';
+import type { IDeviceCreateInput, IDeviceRecord, TDeviceProtocol } from '@root/shared/device.ts';
 
 export type {
   IDeviceCommand,
@@ -10,25 +10,10 @@ export type {
   IDeviceRecord,
   IDeviceUpdateInput,
   IDiscoveredDevice,
+  TDeviceKind,
+  TDeviceProtocol,
   TTargetedDeviceCommand,
 } from '@root/shared/device.ts';
-
-export type { IDiscoveredPhone } from '@root/shared/phone.ts';
-
-export interface IDeviceMenuItem {
-  name: string;
-  icon?: string;
-  path?: string;
-  children?: IDeviceMenuItem[];
-}
-
-export interface IDeviceMenu {
-  id?: number;
-  recordId?: number;
-  ip: string;
-  name: string;
-  menu?: IDeviceMenuItem[];
-}
 
 export interface IDeviceListItem {
   id?: number;
@@ -46,9 +31,16 @@ export interface IDeviceListEntry extends IDashboardItem {
   valueTo?: unknown;
 }
 
-export type TDeviceFormInput = IDeviceCreateInput & {
+export type TDeviceFormInput = Omit<IDeviceCreateInput, 'deviceId'> & {
   id?: number;
   command?: number;
+  deviceId: number | string;
+  protocol?: TDeviceProtocol;
+};
+
+export type TDeviceWithProtocol = Omit<IDeviceRecord, 'deviceId'> & {
+  deviceId: number | string;
+  protocol?: TDeviceProtocol;
 };
 
 export type TRegisteredDevice = IDeviceRecord;
