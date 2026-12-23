@@ -1,6 +1,20 @@
 import type { TUserRole } from '@server/modules/users/domain/user.ts';
 
-export const ACCESS_PAGES = ['dashboard', 'devices', 'raw', 'modbus', 'cloud', 'modules', 'profile'] as const;
+export const ACCESS_PAGES = [
+  'dashboard',
+  'devices',
+  'areas',
+  'panels',
+  'automations',
+  'scripts',
+  'system',
+  'raw',
+  'modbus',
+  'cloud',
+  'modules',
+  'voice',
+  'profile',
+] as const;
 
 export type TAccessPage = (typeof ACCESS_PAGES)[number];
 
@@ -8,7 +22,7 @@ export type TRoleAccess = Record<TUserRole, TAccessPage[]>;
 
 export const DEFAULT_ROLE_ACCESS: TRoleAccess = {
   admin: [...ACCESS_PAGES],
-  user: ACCESS_PAGES.filter(page => page !== 'cloud'),
+  user: ACCESS_PAGES.filter(page => page !== 'cloud' && page !== 'system'),
   viewer: ['dashboard', 'devices', 'profile'],
 };
 

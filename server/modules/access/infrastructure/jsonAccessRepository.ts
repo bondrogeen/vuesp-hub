@@ -16,6 +16,7 @@ export interface IAccessRepository {
 }
 
 const ROLES: TUserRole[] = ['admin', 'user', 'viewer'];
+const ACCESS_FILE_VERSION = 2;
 
 const writeJson = (filePath: string, value: unknown): void => {
   mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
@@ -41,23 +42,40 @@ const normalize = (value: unknown): TRoleAccess => {
 export const createJsonAccessRepository = ({ dataDirectory }: { dataDirectory: string }): IAccessRepository => {
   const filePath = path.join(dataDirectory, 'access.json');
   let current: TRoleAccess;
+  let migrate = false;
 
   if (existsSync(filePath)) {
     try {
-      current = normalize(JSON.parse(readFileSync(filePath, 'utf8')));
+      const parsed: unknown = JSON.parse(readFileSync(filePath, 'utf8'));
+      const version = typeof parsed === 'object' && parsed !== null
+        ? (parsed as Record<string, unknown>).schemaVersion
+        : undefined;
+      current = normalize(parsed);
+      // Users with `pages: null` inherit role defaults. A hub upgraded from
+      // an older release had no `voice` page yet, so add it once to the
+      // stored user defaults; later explicit removals stay removed.
+      if (version !== ACCESS_FILE_VERSION && !current.user.includes('voice')) {
+        current.user = [...current.user, 'voice'];
+      }
+      migrate = version !== ACCESS_FILE_VERSION;
     } catch {
       current = normalize(DEFAULT_ROLE_ACCESS);
+      migrate = true;
     }
   } else {
     current = normalize(DEFAULT_ROLE_ACCESS);
-    writeJson(filePath, current);
+    migrate = true;
+  }
+
+  if (migrate) {
+    writeJson(filePath, { schemaVersion: ACCESS_FILE_VERSION, ...current });
   }
 
   return {
     get: () => ({ ...current, admin: [...ACCESS_PAGES] } as TRoleAccess),
     update: next => {
       current = normalize({ ...current, ...next });
-      writeJson(filePath, current);
+      writeJson(filePath, { schemaVersion: ACCESS_FILE_VERSION, ...current });
       return { ...current, admin: [...ACCESS_PAGES] } as TRoleAccess;
     },
   };

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { ObjectRegistry } from './objectRegistry.ts';
 
-export type TActionSource = 'ui' | 'cloud' | 'script' | 'automation' | 'module';
+export type TActionSource = 'ui' | 'cloud' | 'script' | 'automation' | 'module' | 'voice';
 export type TActionStatus = 'accepted' | 'confirmed' | 'failed' | 'timeout';
 
 export interface IActionRequest {
