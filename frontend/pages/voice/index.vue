@@ -426,10 +426,10 @@ const cleanupInput = (flush: boolean): void => {
 };
 
 const startMicrophone = async (): Promise<void> => {
-  if (!navigator.mediaDevices?.getUserMedia) {
+  if (!globalThis.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
     talkActive = false;
     isTalking.value = false;
-    addOnce('error', t('voice.errors.microphone'));
+    addOnce('error', t('voice.errors.insecureContext'));
     status.value = 'error';
     return;
   }
@@ -475,11 +475,20 @@ const startMicrophone = async (): Promise<void> => {
     };
     sourceNode.connect(processor);
     processor.connect(context.destination);
-  } catch {
+  } catch (error) {
     cleanupInput(false);
     talkActive = false;
     isTalking.value = false;
-    addOnce('error', t('voice.errors.microphone'));
+    if (
+      error instanceof DOMException
+      && (error.name === 'NotAllowedError' || error.name === 'SecurityError')
+    ) {
+      addOnce('error', t('voice.errors.microphoneDenied'));
+    } else if (error instanceof DOMException && error.name === 'NotFoundError') {
+      addOnce('error', t('voice.errors.microphoneNotFound'));
+    } else {
+      addOnce('error', t('voice.errors.microphone'));
+    }
     status.value = 'error';
   }
 };
