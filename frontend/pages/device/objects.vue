@@ -89,6 +89,7 @@
                 <th class="px-2 py-2 font-medium">Type</th>
                 <th class="px-2 py-2 font-medium">Value</th>
                 <th class="px-2 py-2 font-medium">Status</th>
+                <th class="px-2 py-2 font-medium">{{ t('objects.control') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -104,6 +105,10 @@
                   <span class="inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium" :class="statusClass(entity)">
                     {{ entity.get?.status ?? 'unknown' }}
                   </span>
+                </td>
+                <td class="px-2 py-2">
+                  <ObjectControl v-if="entity.set && entity.available" :device-id="device.deviceId" :entity="entity" />
+                  <span v-else class="text-xs text-gray-main">—</span>
                 </td>
               </tr>
             </tbody>
@@ -127,6 +132,7 @@ import { storeToRefs } from 'pinia';
 import { useI18n } from 'vue-i18n';
 import { BlockBreadcrumb as VBreadcrumb, VButton, VCard, VIcon } from 'vuesp-components/components';
 
+import ObjectControl from '@/components/device/ObjectControl.vue';
 import { useWebSocketStore } from '@/stores/WebSocketStore';
 import { api } from '@/utils/helpers.ts';
 import type { IArea, IObjectDevice, IObjectEntity, IObjectsSnapshot } from '@/types';

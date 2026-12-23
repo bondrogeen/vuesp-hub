@@ -3,6 +3,7 @@ export * from './automation.ts';
 export * from './area.ts';
 export * from './common.ts';
 export * from './device.ts';
+export * from './informer.ts';
 export * from './menu.ts';
 export * from './modbus.ts';
 export * from './objects.ts';

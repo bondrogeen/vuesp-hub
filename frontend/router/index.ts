@@ -5,12 +5,16 @@ import { getMustChangePassword, isAuthenticated } from '@/utils/auth.ts';
 import { useAccessStore } from '@/stores/AccessStore.ts';
 import { withTrailingSlash, withoutTrailingSlash } from '@/utils/path.ts';
 
+const isDisplayPath = (path: string): boolean => path === '/display' || path.startsWith('/display/');
+
 const addMeta = (routeRecords: typeof routes): void => {
   for (const route of routeRecords) {
     route.meta ??= {};
     if (!route.meta.layout) {
       const routeName = typeof route.name === 'string' ? route.name : route.path;
-      route.meta.layout = routeName.includes('/auth') ? 'LayoutEmpty' : 'LayoutMain';
+      route.meta.layout = routeName.includes('/auth') || isDisplayPath(route.path) || isDisplayPath(routeName)
+        ? 'LayoutEmpty'
+        : 'LayoutMain';
     }
     if (route.children) addMeta(route.children as typeof routes);
   }
@@ -48,6 +52,8 @@ router.beforeEach(async to => {
   }
 
   const path = withoutTrailingSlash(to.path);
+  if (isDisplayPath(path)) return true;
+
   const token = isAuthenticated();
   const mustChangePassword = getMustChangePassword();
   const isAuthRoute = path.startsWith('/auth');

@@ -1,6 +1,6 @@
 <template>
   <main class="flex-auto w-full max-w-(--breakpoint-2xl) p-4 md:p-6">
-    <VBreadcrumb :items="[{ name: t('common.home'), path: '/' }, { name: t('common.devices') }]" class="mb-6" />
+    <VBreadcrumb :items="[{ name: t('common.home'), path: '/' }, { name: t('common.vuespDevices') }]" class="mb-6" />
 
     <div class="mb-6 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
       <div>
@@ -47,29 +47,51 @@
     </div>
 
     <VCard v-if="hasScanned" :title="t('devices.discovered')" class="mb-6" hover>
-      <div v-if="!foundDevices.length" class="py-8 text-center text-sm text-gray-dark-25 dark:text-gray-main">
+      <div v-if="!foundDevices.length && !foundPhones.length" class="py-8 text-center text-sm text-gray-dark-25 dark:text-gray-main">
         {{ t('devices.noNewDevices') }}
       </div>
 
-      <ul v-else class="divide-y divide-gray-light-10 dark:divide-gray-dark-30">
-        <li v-for="found in foundDevices" :key="found.ip" class="flex flex-col gap-4 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <div class="min-w-0">
-            <p class="truncate font-medium text-gray-dark-40 dark:text-white">{{ found.name }}</p>
-            <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-gray-dark-25 dark:text-gray-main">
-              <span>{{ found.ip }}</span>
-              <span class="text-gray-light-10 dark:text-gray-dark-30">·</span>
-              <span>{{ t('devices.deviceId', { id: found.deviceId }) }}</span>
-              <span class="text-gray-light-10 dark:text-gray-dark-30">·</span>
-              <span>{{ t('devices.firmware', { version: formatFirmware(found.firmware) }) }}</span>
-            </p>
-            <p v-if="isLegacyIdRegistered(found)" class="mt-1 text-xs text-amber-700 dark:text-amber-300">
-              {{ t('devices.legacyWarning') }}
-            </p>
-          </div>
+      <div v-else class="space-y-4">
+        <ul v-if="foundDevices.length" class="divide-y divide-gray-light-10 dark:divide-gray-dark-30">
+          <li v-for="found in foundDevices" :key="found.ip" class="flex flex-col gap-4 py-4 sm:flex-row sm:items-center sm:justify-between">
+            <div class="min-w-0">
+              <p class="truncate font-medium text-gray-dark-40 dark:text-white">{{ found.name }}</p>
+              <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-gray-dark-25 dark:text-gray-main">
+                <span>{{ found.ip }}</span>
+                <span class="text-gray-light-10 dark:text-gray-dark-30">·</span>
+                <span>{{ t('devices.deviceId', { id: found.deviceId }) }}</span>
+                <span class="text-gray-light-10 dark:text-gray-dark-30">·</span>
+                <span>{{ t('devices.firmware', { version: formatFirmware(found.firmware) }) }}</span>
+              </p>
+              <p v-if="isLegacyIdRegistered(found)" class="mt-1 text-xs text-amber-700 dark:text-amber-300">
+                {{ t('devices.legacyWarning') }}
+              </p>
+            </div>
 
-          <VButton color="blue" class="shrink-0" @click="openAddDialog(found)">{{ t('devices.addToHub') }}</VButton>
-        </li>
-      </ul>
+            <VButton color="blue" class="shrink-0" @click="openAddDialog(found)">{{ t('devices.addToHub') }}</VButton>
+          </li>
+        </ul>
+
+        <div v-if="foundPhones.length">
+          <p class="pb-2 text-xs font-semibold uppercase tracking-wide text-gray-main">{{ t('devices.discoveredPhones') }}</p>
+          <ul class="divide-y divide-gray-light-10 dark:divide-gray-dark-30">
+            <li v-for="phone in foundPhones" :key="phone.deviceId" class="flex flex-col gap-4 py-4 sm:flex-row sm:items-center sm:justify-between">
+              <div class="min-w-0">
+                <p class="truncate font-medium text-gray-dark-40 dark:text-white">{{ phone.name }}</p>
+                <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-gray-dark-25 dark:text-gray-main">
+                  <span>{{ phone.ip }}</span>
+                  <span class="text-gray-light-10 dark:text-gray-dark-30">·</span>
+                  <span>{{ t('devices.phoneInformer') }}</span>
+                </p>
+              </div>
+
+              <VButton color="blue" class="shrink-0" @click="openInformer(phone)">
+                {{ isKnownPhone(phone) ? t('informers.settings') : t('common.open') }}
+              </VButton>
+            </li>
+          </ul>
+        </div>
+      </div>
     </VCard>
 
     <section class="space-y-3">
@@ -153,7 +175,7 @@ import DialogAddDevice from '@/components/device/DialogAddDevice.vue';
 import { useAppStore } from '@/stores/AppStore';
 import { useWebSocketStore } from '@/stores/WebSocketStore';
 import { api } from '@/utils/helpers.ts';
-import type { TDeviceFormInput, IDeviceRecord, IDiscoveredDevice } from '@/types';
+import type { TDeviceFormInput, IDeviceRecord, IDiscoveredDevice, IDiscoveredPhone } from '@/types';
 import type { IDeviceListMenu, IDeviceTableHeader } from './types.ts';
 import { DeviceListAction } from './types.ts';
 
@@ -161,7 +183,7 @@ const webSocketStore = useWebSocketStore();
 const appStore = useAppStore();
 const router = useRouter();
 const { t } = useI18n();
-const { devices, serviceRunning } = storeToRefs(webSocketStore);
+const { devices, serviceRunning, objectDevices } = storeToRefs(webSocketStore);
 
 const headers: IDeviceTableHeader[] = [
   { key: 'status', name: '', className: 'w-8' },
@@ -173,6 +195,7 @@ const headers: IDeviceTableHeader[] = [
 
 const registeredDevices = ref<IDeviceRecord[]>([]);
 const foundDevices = ref<IDiscoveredDevice[]>([]);
+const foundPhones = ref<IDiscoveredPhone[]>([]);
 const selectedDevice = ref<IDiscoveredDevice | null>(null);
 const isLoading = ref(false);
 const isScanning = ref(false);
@@ -186,6 +209,11 @@ const formatFirmware = (version: number[]): string =>
 
 const isLegacyIdRegistered = (device: IDiscoveredDevice): boolean =>
   registeredDevices.value.some(saved => saved.deviceId === device.deviceId);
+
+const isDiscoveredPhone = (device: IDiscoveredDevice | IDiscoveredPhone): device is IDiscoveredPhone =>
+  'kind' in device && device.kind === 'phone';
+
+const isKnownPhone = (phone: IDiscoveredPhone): boolean => Boolean(objectDevices.value[phone.deviceId]);
 
 const getStatus = (device: IDeviceRecord, states: Record<string, unknown>): string => {
   const state = (states[device.uuid] ?? states[device.ip] ?? states[String(device.deviceId)]) as
@@ -218,9 +246,12 @@ const scanDevices = async (): Promise<void> => {
   errorMessage.value = '';
   successMessage.value = '';
   try {
-    const scanned = await api.get<IDiscoveredDevice[]>('/device/scan/');
+    const scanned = await api.get<Array<IDiscoveredDevice | IDiscoveredPhone>>('/device/scan/');
     const registeredIps = new Set(registeredDevices.value.map(device => device.ip));
-    foundDevices.value = scanned.filter(device => !registeredIps.has(device.ip));
+    foundDevices.value = scanned.filter(
+      (device): device is IDiscoveredDevice => !isDiscoveredPhone(device) && !registeredIps.has(device.ip)
+    );
+    foundPhones.value = scanned.filter(isDiscoveredPhone);
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : t('devices.errors.scan');
   } finally {
@@ -231,6 +262,13 @@ const scanDevices = async (): Promise<void> => {
 const openAddDialog = (device: IDiscoveredDevice): void => {
   selectedDevice.value = { ...device };
   errorMessage.value = '';
+};
+
+const openInformer = (phone: IDiscoveredPhone): void => {
+  const path = isKnownPhone(phone)
+    ? `/device/informers/${encodeURIComponent(phone.deviceId)}/`
+    : '/device/informers/';
+  void router.push(path);
 };
 
 const restartService = async (): Promise<void> => {
@@ -294,6 +332,7 @@ const onMenu = (event: IDeviceListMenu, device: IDeviceRecord): void => {
 };
 
 onMounted(async () => {
+  webSocketStore.connect();
   await loadRegistry();
   webSocketStore.sendDeviceAll({ comm: 'INFO' });
 });

@@ -9,9 +9,17 @@ const pathFrontend = fileURLToPath(new URL('./frontend', import.meta.url))
 
 export default defineConfig({
     plugins: [VueRouter({ routesFolder: pathPages }), vue(), tailwindcss()],
+    optimizeDeps: {
+        exclude: ['vuesp-components'],
+    },
     resolve: {
+        dedupe: ['vue', 'vue-router', 'pinia'],
         alias: {
             '@': pathFrontend,
+            '@root': fileURLToPath(new URL('./', import.meta.url)),
+            '@shared': fileURLToPath(new URL('./server/shared', import.meta.url)),
+            '@server': fileURLToPath(new URL('./server', import.meta.url)),
+            '@core': fileURLToPath(new URL('./core', import.meta.url)),
         },
     },
     server: {

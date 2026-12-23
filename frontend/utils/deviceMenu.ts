@@ -85,10 +85,15 @@ export const createDeviceMenu = (menus: IDeviceMenu[], t: Translate, devices: Ar
       title: t('common.menuGroups.devices'),
       items: [
         {
-          name: t('common.devices'),
+          name: t('common.vuespDevices'),
           icon: 'layout-grid',
           path: '/device/list/',
           ...(deviceItems.length ? { children: deviceItems } : {}),
+        },
+        {
+          name: t('common.informers'),
+          icon: 'box',
+          path: '/device/informers/',
         },
         {
           name: t('objects.title'),

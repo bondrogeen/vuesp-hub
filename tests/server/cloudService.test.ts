@@ -327,3 +327,145 @@ test('pairs through /v1 and still stores the origin', async () => {
     await cloud.stop();
   }
 });
+
+test('local mobile sessions work without a cloud account', async () => {
+  const dataDirectory = mkdtempSync(path.join(tmpdir(), 'vuesp-cloud-'));
+  const fetchCalls: string[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    fetchCalls.push(String(input));
+    throw new Error('network is offline');
+  }) as typeof fetch;
+
+  const runtime = new FakeRuntime([]);
+  const cloud = createCloudService({
+    dataDirectory,
+    secretProvider,
+    runtime: runtime as unknown as ICloudRuntime,
+    getDeviceModel: async () => ({ getAll: () => [] }),
+    fetchImpl,
+  });
+
+  try {
+    assert.ok(cloud.localHubId.length > 0);
+
+    const local = cloud.localMobileSession();
+    assert.ok(local.token.length >= 32);
+    assert.equal(local.hubId, cloud.localHubId);
+    assert.equal(local.name, null);
+    assert.equal(fetchCalls.length, 0);
+
+    const record = cloud.verifyMobileToken(local.token);
+    assert.ok(record);
+    assert.equal(record.userId, 'local');
+    assert.equal(record.userName, 'Local');
+    assert.match(record.tokenHash, /^[0-9a-f]{64}$/);
+    assert.ok(!Number.isNaN(Date.parse(record.createdAt)));
+    assert.ok(cloud.verifyMobileToken(`  ${local.token}  `));
+    assert.equal(cloud.verifyMobileToken(''), null);
+    assert.equal(cloud.verifyMobileToken('   '), null);
+    assert.equal(cloud.verifyMobileToken('unknown-token'), null);
+
+    const noArg = await cloud.mobileSession();
+    assert.equal(noArg.hubId, cloud.localHubId);
+    assert.notEqual(noArg.token, local.token);
+    assert.ok(cloud.verifyMobileToken(noArg.token));
+
+    const blank = await cloud.mobileSession('   ');
+    assert.equal(blank.hubId, cloud.localHubId);
+    assert.ok(cloud.verifyMobileToken(blank.token));
+    assert.equal(fetchCalls.length, 0, 'local sessions must not call the cloud');
+
+    const longToken = await cloud.mobileSession('a-valid-looking-access-token');
+    assert.equal(longToken.hubId, cloud.localHubId);
+    assert.ok(cloud.verifyMobileToken(longToken.token));
+    assert.equal(fetchCalls.length, 0, 'without cloud config the token is ignored');
+
+    const hub = await cloud.mobileHub();
+    assert.equal(hub.id, cloud.localHubId);
+    assert.equal(hub.name, null);
+    assert.equal(hub.status, 'active');
+    assert.equal(hub.platform, 'Vuesp IHub · LAN');
+    assert.equal(hub.devices, 0);
+    assert.deepEqual(hub.devicesList, []);
+
+    // Local sessions are persisted and remain verifiable by a fresh instance.
+    const restarted = createCloudService({
+      dataDirectory,
+      secretProvider,
+      runtime: runtime as unknown as ICloudRuntime,
+      getDeviceModel: async () => ({ getAll: () => [] }),
+      fetchImpl,
+    });
+    assert.equal(restarted.localHubId, cloud.localHubId);
+    assert.ok(restarted.verifyMobileToken(local.token));
+  } finally {
+    await cloud.stop();
+  }
+});
+
+test('configured cloud keeps its hub id and cloud token exchange', async () => {
+  const dataDirectory = mkdtempSync(path.join(tmpdir(), 'vuesp-cloud-'));
+  writeFileSync(
+    path.join(dataDirectory, 'cloud.json'),
+    JSON.stringify({
+      url: 'http://127.0.0.1:1',
+      hubId: 'hub-cloud-1',
+      name: 'Home',
+      token: secretProvider.encrypt('hub-token'),
+      pairedAt: '2026-01-01T00:00:00.000Z',
+    })
+  );
+
+  const calls: string[] = [];
+  let responseBody: unknown = { hubId: 'hub-cloud-1', user: { id: 'user-7', name: 'Anna' } };
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push(String(input));
+    assert.equal((init?.headers as Record<string, string>)?.authorization, 'Bearer hub-token');
+    return jsonResponse(responseBody);
+  }) as typeof fetch;
+
+  const runtime = new FakeRuntime([]);
+  const cloud = createCloudService({
+    dataDirectory,
+    secretProvider,
+    runtime: runtime as unknown as ICloudRuntime,
+    getDeviceModel: async () => ({ getAll: () => [] }),
+    fetchImpl,
+  });
+
+  try {
+    cloud.start();
+    await waitFor(() => (cloud.status().lastError ? true : undefined), 'cloud connection failure');
+    await new Promise(resolve => setTimeout(resolve, 50));
+
+    const local = cloud.localMobileSession();
+    assert.equal(local.hubId, 'hub-cloud-1');
+    assert.equal(local.name, 'Home');
+    assert.equal(calls.length, 0);
+
+    const blank = await cloud.mobileSession('');
+    assert.equal(blank.hubId, 'hub-cloud-1');
+    assert.equal(blank.name, 'Home');
+    assert.equal(calls.length, 0);
+
+    const hub = await cloud.mobileHub();
+    assert.equal(hub.id, 'hub-cloud-1');
+    assert.equal(hub.name, 'Home');
+
+    const session = await cloud.mobileSession('user-access-token');
+    assert.equal(session.hubId, 'hub-cloud-1');
+    assert.equal(session.name, 'Home');
+    assert.deepEqual(calls, ['http://127.0.0.1:1/v1/auth/hub/access']);
+    const record = cloud.verifyMobileToken(session.token);
+    assert.equal(record?.userId, 'user-7');
+    assert.equal(record?.userName, 'Anna');
+
+    // Missing hubId in the cloud response falls back to the configured hubId.
+    responseBody = { user: { id: 'user-8', name: 'Boris' } };
+    const fallback = await cloud.mobileSession('another-access-token');
+    assert.equal(fallback.hubId, 'hub-cloud-1');
+    assert.equal(cloud.verifyMobileToken(fallback.token)?.userId, 'user-8');
+  } finally {
+    await cloud.stop();
+  }
+});

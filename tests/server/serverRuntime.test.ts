@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer as createNetServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 
 import { DeviceRuntime } from '@core/application/deviceRuntime.ts';
 import { server } from '@server/app/server.ts';
+import type { IDeviceRepository } from '@server/modules/devices/infrastructure/deviceRepository.ts';
+import type { IStoreEntity, IStoreModel, TStoreModelFactory } from '@shared/stores/types.ts';
 
 test('creates the server runtime from injected platform adapters', () => {
   const runtime = server({
@@ -26,4 +32,89 @@ test('creates the server runtime from injected platform adapters', () => {
 
   assert.equal(typeof runtime.createExpress, 'function');
   assert.equal(typeof runtime.closeExpress, 'function');
+});
+
+const createMemoryStoreModel = (): TStoreModelFactory => {
+  const sections = new Map<string, IStoreEntity[]>();
+  return (key: string): IStoreModel => ({
+    async getAll() {
+      return [...(sections.get(key) ?? [])];
+    },
+    async getById(id) {
+      return (sections.get(key) ?? []).find(item => item.id === id);
+    },
+    async create(data) {
+      const items = sections.get(key) ?? [];
+      sections.set(key, items);
+      const item = { ...data, id: items.length ? Math.max(...items.map(entry => entry.id)) + 1 : 1 } as IStoreEntity;
+      items.push(item);
+      return item;
+    },
+    async update(id, data) {
+      const items = sections.get(key) ?? [];
+      const index = items.findIndex(item => item.id === id);
+      if (index < 0) return null;
+      items[index] = { ...items[index], ...data };
+      return items[index];
+    },
+    async delete(id) {
+      const items = sections.get(key) ?? [];
+      const index = items.findIndex(item => item.id === id);
+      if (index < 0) return undefined;
+      return items.splice(index, 1)[0];
+    },
+  });
+};
+
+const reservePort = () =>
+  new Promise<number>((resolve, reject) => {
+    const probe = createNetServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const address = probe.address();
+      const port = address && typeof address === 'object' ? address.port : 0;
+      probe.close(error => (error ? reject(error) : resolve(port)));
+    });
+  });
+
+test('serves the dashboard preview page at /display/preview/', async () => {
+  const staticDirectory = await mkdtemp(path.join(tmpdir(), 'vuesp-hub-static-'));
+  const port = await reservePort();
+  const runtime = server({
+    staticDirectory,
+    port,
+    host: '127.0.0.1',
+    deviceRuntime: new DeviceRuntime({
+      loadDevices: async () => [],
+      createConnections: () => {
+        throw new Error('Device connections are not used in this test');
+      },
+    }),
+    getDeviceModel: async () => ({}) as unknown as IDeviceRepository,
+    storeModel: createMemoryStoreModel(),
+    serialSettingsStore: {
+      get: () => undefined,
+      set: () => {},
+    },
+  });
+
+  try {
+    await mkdir(path.join(staticDirectory, 'display'), { recursive: true });
+    await writeFile(path.join(staticDirectory, 'display', 'preview.html'), '<html><body>preview page</body></html>');
+    await writeFile(path.join(staticDirectory, 'display', 'index.html'), '<html><body>display page</body></html>');
+    await writeFile(path.join(staticDirectory, 'index.html'), '<html><body>hub page</body></html>');
+
+    await runtime.createExpress();
+
+    const preview = await fetch(`http://127.0.0.1:${port}/display/preview/`);
+    assert.equal(preview.status, 200);
+    assert.match(await preview.text(), /preview page/);
+
+    const display = await fetch(`http://127.0.0.1:${port}/display/raw-1/`);
+    assert.equal(display.status, 200);
+    assert.match(await display.text(), /display page/);
+  } finally {
+    await runtime.closeExpress();
+    await rm(staticDirectory, { recursive: true, force: true });
+  }
 });

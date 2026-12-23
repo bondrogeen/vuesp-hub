@@ -4,6 +4,15 @@ export interface IAdapterHealth {
   updatedAt: number;
 }
 
+export interface IAdapterEntityConstraints {
+  min?: number;
+  max?: number;
+  step?: number;
+  items?: Array<{ name: string; value: string }>;
+  disabled?: number;
+  unit?: string;
+}
+
 export interface IAdapterEntityValue {
   key: string;
   name: string;
@@ -12,6 +21,10 @@ export interface IAdapterEntityValue {
   value?: unknown;
   display?: unknown;
   available?: boolean;
+  writable?: boolean;
+  ack?: 'state' | 'none';
+  queue?: boolean;
+  constraints?: IAdapterEntityConstraints;
 }
 
 export interface IDeviceDescriptor {

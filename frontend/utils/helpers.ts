@@ -51,9 +51,14 @@ export const apiFetch = async <T>(path: string, init?: RequestInit): Promise<T> 
     let message = response.statusText;
     try {
       const body = await response.json();
-      if (typeof body?.error === 'string') {
-        const knownKey = apiErrorKeys[body.error];
-        message = knownKey ? translate(knownKey) : body.error;
+      const apiError = typeof body?.error === 'string'
+        ? body.error
+        : typeof body?.error?.message === 'string'
+          ? body.error.message
+          : undefined;
+      if (apiError) {
+        const knownKey = apiErrorKeys[apiError];
+        message = knownKey ? translate(knownKey) : apiError;
       }
     } catch {
       // The response may not contain JSON.

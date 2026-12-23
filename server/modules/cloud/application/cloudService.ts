@@ -41,6 +41,8 @@ export interface ICloudStatus {
 }
 
 export interface ICloudService {
+  /** Stable hub id kept locally even without a cloud account. */
+  readonly localHubId: string;
   status(): ICloudStatus;
   start(): void;
   stop(): Promise<void>;
@@ -51,7 +53,9 @@ export interface ICloudService {
   /** Replaces the allowlist of published tile keys. */
   setPublishedTiles(keys: string[]): Promise<ICloudStatus>;
   /** Verifies a Vuesp user token and returns a long-lived LAN token. */
-  mobileSession(accessToken: string): Promise<IMobileSession>;
+  mobileSession(accessToken?: string): Promise<IMobileSession>;
+  /** Issues a LAN token for a local hub without a cloud account. */
+  localMobileSession(): IMobileSession;
   /** Verifies a LAN token issued by this hub. */
   verifyMobileToken(token: string): IMobileTokenRecord | null;
   /** IHub data for a paired mobile client. */
@@ -186,6 +190,17 @@ export const createCloudService = ({
     chmodSync(mobileFilePath, 0o600);
   };
   const hashMobileToken = (token: string): string => createHash('sha256').update(token).digest('hex');
+  const issueMobileToken = (userId: string, userName: string, hubId: string | null): IMobileSession => {
+    const mobileToken = randomBytes(32).toString('base64url');
+    const record: IMobileTokenRecord = {
+      tokenHash: hashMobileToken(mobileToken),
+      userId,
+      userName,
+      createdAt: new Date().toISOString(),
+    };
+    writeMobileTokens([record, ...readMobileTokens()].slice(0, 20));
+    return { token: mobileToken, hubId, name: config?.name ?? null };
+  };
 
   const status = (): ICloudStatus => ({
     state,
@@ -397,10 +412,12 @@ export const createCloudService = ({
     sendActionResult(target, requestId, result.ok, result.error, result.at);
   };
 
-  const mobileSession = async (accessToken: string): Promise<IMobileSession> => {
-    if (!config) throw new Error('Cloud is not connected');
-    const token = accessToken.trim();
-    if (!token) throw new Error('Access token is required');
+  const localMobileSession = (): IMobileSession =>
+    issueMobileToken('local', 'Local', config?.hubId || localHubId);
+
+  const mobileSession = async (accessToken?: string): Promise<IMobileSession> => {
+    const token = typeof accessToken === 'string' ? accessToken.trim() : '';
+    if (!token || !config) return localMobileSession();
 
     const response = await fetchImpl(joinUrl(apiBaseUrl(config.url), '/auth/hub/access'), {
       method: 'POST',
@@ -416,16 +433,11 @@ export const createCloudService = ({
 
     const data = (await response.json()) as { hubId?: unknown; user?: { id?: unknown; name?: unknown } };
     const hubId = typeof data.hubId === 'string' ? data.hubId : config.hubId || null;
-    const mobileToken = randomBytes(32).toString('base64url');
-    const record: IMobileTokenRecord = {
-      tokenHash: hashMobileToken(mobileToken),
-      userId: typeof data.user?.id === 'string' ? data.user.id : '',
-      userName: typeof data.user?.name === 'string' ? data.user.name : '',
-      createdAt: new Date().toISOString(),
-    };
-    writeMobileTokens([record, ...readMobileTokens()].slice(0, 20));
-
-    return { token: mobileToken, hubId, name: config.name ?? null };
+    return issueMobileToken(
+      typeof data.user?.id === 'string' ? data.user.id : '',
+      typeof data.user?.name === 'string' ? data.user.name : '',
+      hubId
+    );
   };
 
   const verifyMobileToken = (token: string): IMobileTokenRecord | null => {
@@ -438,7 +450,7 @@ export const createCloudService = ({
   const mobileHub = async (): Promise<IMobileHub> => {
     const tiles = await listTiles();
     const selected = new Set(tiles.selected);
-    const hubId = config?.hubId || null;
+    const hubId = config?.hubId || localHubId;
     const now = new Date().toISOString();
     const devicesList = tiles.devices
       .map(device => ({
@@ -447,7 +459,7 @@ export const createCloudService = ({
       }))
       .filter(device => device.tiles.length > 0)
       .map(device => ({
-      hubId: hubId ?? '',
+      hubId,
       deviceId: device.deviceId,
       name: device.name,
       ip: device.ip,
@@ -705,6 +717,7 @@ export const createCloudService = ({
   };
 
   return {
+    localHubId,
     status,
     start,
     stop,
@@ -713,6 +726,7 @@ export const createCloudService = ({
     listTiles,
     setPublishedTiles,
     mobileSession,
+    localMobileSession,
     verifyMobileToken,
     mobileHub,
     action,

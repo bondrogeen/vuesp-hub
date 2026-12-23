@@ -10,6 +10,8 @@ export const CONFIG_SECTIONS = [
   'scenes',
   'notifications',
   'scripts',
+  'informerDisplays',
+  'dashboardPreview',
 ] as const;
 
 export type TConfigSection = typeof CONFIG_SECTIONS[number];

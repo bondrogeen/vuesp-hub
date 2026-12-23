@@ -220,6 +220,7 @@ export class AdapterManager {
           lastChanged: now,
         }
       : undefined;
+    const writable = value.writable !== false;
     return {
       id: `${device.deviceId}/${value.key}`,
       deviceId: device.deviceId,
@@ -229,13 +230,18 @@ export class AdapterManager {
       entityType: value.entityType ?? value.type,
       available: device.online && value.available !== false,
       ...(get ? { get } : {}),
-      set: {
-        kind: 'native',
-        pending: false,
-        status: 'idle',
-        ack: 'none',
-        queue: false,
-      },
+      ...(writable
+        ? {
+            set: {
+              kind: 'native' as const,
+              pending: false,
+              status: 'idle' as const,
+              ack: value.ack ?? ('none' as const),
+              queue: value.queue ?? false,
+              ...(value.constraints ? { constraints: value.constraints } : {}),
+            },
+          }
+        : {}),
     };
   }
 }

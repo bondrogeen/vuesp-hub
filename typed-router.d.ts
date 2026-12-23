@@ -192,6 +192,20 @@ declare module 'vue-router/auto-routes' {
       { ip: ParamValue<false> },
       | never
     >,
+    '/device/informers/': RouteRecordInfo<
+      '/device/informers/',
+      '/device/informers',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/device/informers/[deviceId]': RouteRecordInfo<
+      '/device/informers/[deviceId]',
+      '/device/informers/:deviceId',
+      { deviceId: ParamValue<true> },
+      { deviceId: ParamValue<false> },
+      | never
+    >,
     '/device/list/': RouteRecordInfo<
       '/device/list/',
       '/device/list',
@@ -211,6 +225,13 @@ declare module 'vue-router/auto-routes' {
       '/device/raw',
       Record<never, never>,
       Record<never, never>,
+      | never
+    >,
+    '/display/[id]': RouteRecordInfo<
+      '/display/[id]',
+      '/display/:id',
+      { id: ParamValue<true> },
+      { id: ParamValue<false> },
       | never
     >,
     '/modbus': RouteRecordInfo<
@@ -473,6 +494,22 @@ declare module 'vue-router/auto-routes' {
       pathParamNames:
         | never
     }
+    'frontend/pages/device/informers/index.vue': {
+      routes:
+        | '/device/informers/'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'frontend/pages/device/informers/[deviceId].vue': {
+      routes:
+        | '/device/informers/[deviceId]'
+      views:
+        | never
+      pathParamNames:
+        | 'deviceId'
+    }
     'frontend/pages/device/list/index.vue': {
       routes:
         | '/device/list/'
@@ -496,6 +533,14 @@ declare module 'vue-router/auto-routes' {
         | never
       pathParamNames:
         | never
+    }
+    'frontend/pages/display/[id].vue': {
+      routes:
+        | '/display/[id]'
+      views:
+        | never
+      pathParamNames:
+        | 'id'
     }
     'frontend/pages/modbus.vue': {
       routes:

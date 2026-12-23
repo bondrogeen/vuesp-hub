@@ -1,0 +1,272 @@
+/* Standalone display page for old Android WebViews: plain CSS only. */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background: #060b28;
+  color: #e3effa;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  font-size: 16px;
+  line-height: 1.4;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  min-height: 100vh;
+}
+
+.app {
+  width: 100%;
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+.card {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  padding: 16px;
+}
+
+.banner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  border: 1px solid rgba(255, 107, 107, 0.36);
+  border-radius: 12px;
+  background: rgba(255, 107, 107, 0.14);
+  color: #e3effa;
+  font-size: 14px;
+}
+
+.banner-text {
+  min-width: 0;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.widget-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+@media (min-width: 768px) {
+  .widget-grid {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+}
+
+.widget {
+  min-width: 0;
+  min-height: 96px;
+}
+
+@media (max-width: 767px) {
+  .widget {
+    grid-column: span 1 !important;
+  }
+}
+
+.widget-title {
+  margin: 0 0 12px;
+  color: #8fa3c8;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.widget-title:empty {
+  display: none;
+}
+
+.widget-body {
+  min-width: 0;
+}
+
+.widget-value {
+  margin: 0;
+  color: #e3effa;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.25;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-bottom: 8px;
+  color: #8fa3c8;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.status-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: #8fa3c8;
+  flex: none;
+}
+
+.status-badge.status-stale .status-dot {
+  background: #f5b942;
+}
+
+.status-badge.status-error .status-dot,
+.status-badge.status-offline .status-dot {
+  background: #ff6b6b;
+}
+
+.status-badge.status-unknown .status-dot {
+  background: #8fa3c8;
+}
+
+.muted,
+.unavailable {
+  margin: 0;
+  color: #8fa3c8;
+  font-size: 14px;
+}
+
+.message-card {
+  max-width: 480px;
+  margin: 48px auto 0;
+  text-align: center;
+}
+
+.message-text {
+  margin: 0;
+  font-size: 14px;
+}
+
+.message-card .button {
+  margin-top: 16px;
+}
+
+.button {
+  appearance: none;
+  display: inline-block;
+  border: 1px solid #28b7f0;
+  border-radius: 8px;
+  padding: 8px 16px;
+  background: #28b7f0;
+  color: #04122a;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.button:hover {
+  background: #52c5f4;
+  border-color: #52c5f4;
+}
+
+.button:active {
+  background: #1aa0d6;
+  border-color: #1aa0d6;
+}
+
+.button:focus {
+  outline: 2px solid #e3effa;
+  outline-offset: 2px;
+}
+
+.button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.button-small {
+  padding: 4px 12px;
+}
+
+.control-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+}
+
+.range {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+
+.value-label {
+  min-width: 48px;
+  color: #8fa3c8;
+  font-size: 14px;
+  line-height: 20px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.text-input,
+.select-input {
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  padding: 8px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  color: #e3effa;
+  font: inherit;
+  font-size: 14px;
+  line-height: 20px;
+  outline: none;
+}
+
+.text-input:focus,
+.select-input:focus {
+  border-color: #28b7f0;
+}
+
+.text-input:disabled,
+.select-input:disabled {
+  opacity: 0.5;
+}
+
+.select-input option {
+  background: #0b1238;
+  color: #e3effa;
+}
+
+.control-status {
+  min-height: 20px;
+  margin-top: 8px;
+  color: #8fa3c8;
+  font-size: 12px;
+  line-height: 20px;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.control-status.is-error {
+  color: #ff7a7a;
+}

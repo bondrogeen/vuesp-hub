@@ -1,6 +1,5 @@
 import { Router, raw } from 'express';
-import { scanDevices } from './vuespController.ts';
-import type { IDiscoveredDevice } from '@root/shared/device.ts';
+import { scanDevices, type TDiscoveredItem } from './vuespController.ts';
 import type { IDeviceRepository } from '@server/modules/devices/infrastructure/deviceRepository.ts';
 import { proxyDeviceHttp } from '@server/modules/devices/application/deviceHttpProxy.ts';
 import { sendApiError, sendApiFailure } from '@shared/http/apiResponse.ts';
@@ -19,7 +18,7 @@ const sendDeviceFailure = (response: Parameters<typeof sendApiFailure>[0], error
 
 export const createVuespRouter = (getDeviceModel: () => Promise<IDeviceRepository>) => {
   const router = Router();
-  let activeScan: Promise<IDiscoveredDevice[]> | undefined;
+  let activeScan: Promise<TDiscoveredItem[]> | undefined;
 
   router.get('/scan/', async (_req, res) => {
     try {

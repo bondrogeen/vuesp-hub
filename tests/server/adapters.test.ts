@@ -146,3 +146,85 @@ test('adapter commands time out instead of hanging the queue', async () => {
   assert.equal(manager.queueStats().timedOut, 1);
   await manager.stopAll();
 });
+
+class DescriptorAdapter implements IDeviceAdapter {
+  readonly id = 'descriptor';
+  readonly protocol = 'test';
+  readonly mode = 'push' as const;
+
+  async start() {}
+  async stop() {}
+  async health() { return { status: 'ready' as const, updatedAt: Date.now() }; }
+  async listDevices() {
+    return [{
+      deviceId: 'descriptor-device',
+      name: 'Descriptor device',
+      protocol: 'test',
+      online: true,
+      entities: [
+        {
+          key: 'battery',
+          name: 'Battery',
+          type: 'info',
+          entityType: 'sensor',
+          writable: false,
+          value: 80,
+          display: '80 %',
+        },
+        {
+          key: 'brightness',
+          name: 'Brightness',
+          type: 'dimmer',
+          entityType: 'dimmer',
+          writable: true,
+          ack: 'state' as const,
+          queue: true,
+          value: 40,
+          constraints: { min: 0, max: 100, step: 5, unit: '%' },
+        },
+        {
+          key: 'toggle',
+          name: 'Toggle',
+          type: 'button',
+          value: 0,
+        },
+      ],
+    }];
+  }
+  async execute() { return { ok: true }; }
+  onEvent() { return () => undefined; }
+}
+
+test('adapter manager maps writable, ack and constraints into registry entities', async () => {
+  const registry = new ObjectRegistry();
+  const manager = new AdapterManager(registry);
+  manager.register(new DescriptorAdapter());
+  await manager.startAll();
+
+  const readonly = registry.getEntity('descriptor-device', 'battery');
+  assert.ok(readonly);
+  assert.equal(readonly.set, undefined);
+  assert.equal(readonly.get?.value, 80);
+  assert.equal(readonly.get?.display, '80 %');
+
+  const brightness = registry.getEntity('descriptor-device', 'brightness');
+  assert.deepEqual(brightness?.set, {
+    kind: 'native',
+    pending: false,
+    status: 'idle',
+    ack: 'state',
+    queue: true,
+    constraints: { min: 0, max: 100, step: 5, unit: '%' },
+  });
+
+  const toggle = registry.getEntity('descriptor-device', 'toggle');
+  assert.deepEqual(toggle?.set, {
+    kind: 'native',
+    pending: false,
+    status: 'idle',
+    ack: 'none',
+    queue: false,
+  });
+
+  await manager.stopAll();
+});

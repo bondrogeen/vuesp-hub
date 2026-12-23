@@ -17,6 +17,9 @@ import { applySecurityHeaders } from '@server/shared/security/securityHeaders.ts
 import type { AuditLog } from '@server/modules/audit/application/auditLog.ts';
 import type { UpdateManager } from '@server/modules/update/application/updateManager.ts';
 import type { AdapterManager } from '@server/modules/adapters/application/adapterManager.ts';
+import type { PhoneAdapter } from '@server/modules/adapters/application/phoneAdapter.ts';
+import { attachPhoneSocket, type IPhoneSocketHandle } from '@server/modules/adapters/sockets/phoneSocket.ts';
+import { isPhoneSocketPath } from '@root/shared/phone.ts';
 import type { IAuthService } from '@server/modules/auth/application/authService.ts';
 import { requireAuth, requirePasswordChanged, requireSameOrigin, socketAuth } from '@server/modules/auth/api/middleware.ts';
 import { createAuthRouter } from '@server/modules/auth/api/authRoutes.ts';
@@ -65,6 +68,7 @@ interface ServerOptions {
   audit?: AuditLog;
   update?: UpdateManager;
   adapters?: AdapterManager;
+  phoneAdapter?: PhoneAdapter;
   host?: string;
   port?: number;
 }
@@ -90,12 +94,14 @@ export const server = ({
   audit,
   update,
   adapters,
+  phoneAdapter,
   host = defaultHost,
   port = defaultPort,
 }: ServerOptions) => {
   let httpServer: ReturnType<typeof createServer> | undefined;
   let ioDevice: Server | undefined;
   let ioSerial: Server | undefined;
+  let phoneSocket: IPhoneSocketHandle | undefined;
   let detachDeviceSocket: (() => void) | undefined;
   let voiceProxy: IVoiceWebSocketProxy | undefined;
   let beaconSocket: ReturnType<typeof dgram.createSocket> | undefined;
@@ -170,6 +176,12 @@ export const server = ({
       ioSerial.use(socketAuth(auth));
     }
 
+    if (phoneAdapter && cloud) {
+      phoneSocket = attachPhoneSocket(httpServer, phoneAdapter, {
+        verifyToken: token => Boolean(cloud.verifyMobileToken(token)),
+      });
+    }
+
     httpServer.on('upgrade', (request, socket, head) => {
       const url = request.url ?? '/';
       const pathname = url.split('?')[0] ?? '/';
@@ -198,6 +210,7 @@ export const server = ({
         && !pathname.startsWith('/ws/serial/')
         && pathname !== '/ws/voice'
         && pathname !== '/ws/voice/'
+        && !isPhoneSocketPath(pathname)
       ) socket.destroy();
     });
 
@@ -223,7 +236,7 @@ export const server = ({
     const apiRouter = createRouter({ getDeviceModel, storeModel, auth, cloud, moduleHost, moduleCatalog, core, objects, actions, history, automation, scripts, backup, audit, update, adapters });
     // Mobile LAN access has its own long-lived token and must be mounted
     // before the admin-session middleware for /api/v1.
-    if (cloud) app.use('/api/v1/mobile', createMobileRouter(cloud));
+    if (cloud) app.use('/api/v1/mobile', createMobileRouter({ cloud, objects, actions, storeModel }));
     // Module UI proxy runs before the hub session check: module pages use a
     // short-lived token scoped to their own module id.
     if (moduleHost) app.use('/api/v1/modules', createModuleProxyRouter({ moduleHost, auth }));
@@ -247,6 +260,16 @@ export const server = ({
     });
 
     if (staticDirectory) {
+      app.get('/display/preview/', (_request, response, next) => {
+        response.sendFile('display/preview.html', { root: staticDirectory }, error => {
+          if (error) next();
+        });
+      });
+      app.get('/display/:id/', (request, response, next) => {
+        response.sendFile('display/index.html', { root: staticDirectory }, error => {
+          if (error) next();
+        });
+      });
       app.use((request, response, next) => {
         if (request.method !== 'GET' || request.path.startsWith('/api/') || request.path.startsWith('/ws/')) {
           return next();
@@ -299,12 +322,13 @@ export const server = ({
         }
         const announce = () => {
           const status = cloud.status();
-          if (!status.hubId) return;
+          const hubId = status.hubId || cloud.localHubId;
+          if (!hubId) return;
           const payload = Buffer.from(
             JSON.stringify({
               type: 'vuesp-hub',
-              hubId: status.hubId,
-              name: status.name,
+              hubId,
+              name: status.name ?? 'Vuesp Hub',
               port,
               version: 1,
             })
@@ -342,6 +366,14 @@ export const server = ({
     detachDeviceSocket = undefined;
     voiceProxy?.close();
     voiceProxy = undefined;
+    if (phoneSocket) {
+      try {
+        await phoneSocket.close();
+      } catch {
+        // Ignore a socket server that is already closed.
+      }
+      phoneSocket = undefined;
+    }
 
     await Promise.all([closeSocketServer(ioDevice), closeSocketServer(ioSerial)]);
     ioDevice = undefined;

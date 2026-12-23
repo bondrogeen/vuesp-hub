@@ -26,6 +26,11 @@ await build({
 
 await viteBuild({ configFile: 'vite.web.config.mjs', logLevel: 'info' });
 
+await mkdir('dist/web/display', { recursive: true });
+for (const file of ['index.html', 'display.css', 'display.js', 'preview.html', 'preview.css', 'preview.js']) {
+  await copyFile(`frontend/display/${file}`, `dist/web/display/${file}`);
+}
+
 await copyFile('server/module-host/module-runner.cjs', 'dist/module-runner.cjs');
 await copyFile('server/modules/scripts/script-runner.cjs', 'dist/script-runner.cjs');
 

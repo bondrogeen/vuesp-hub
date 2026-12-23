@@ -57,6 +57,13 @@ export interface IObjectDevice {
   entities: IObjectEntity[];
 }
 
+export interface IActionResult {
+  requestId?: string;
+  status: 'accepted' | 'confirmed' | 'failed' | 'timeout';
+  pending: boolean;
+  error?: IObjectError | string;
+}
+
 export interface IObjectsSnapshot {
   devices: IObjectDevice[];
 }

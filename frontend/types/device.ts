@@ -13,6 +13,8 @@ export type {
   TTargetedDeviceCommand,
 } from '@root/shared/device.ts';
 
+export type { IDiscoveredPhone } from '@root/shared/phone.ts';
+
 export interface IDeviceMenuItem {
   name: string;
   icon?: string;

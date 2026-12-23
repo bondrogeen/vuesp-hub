@@ -13,6 +13,7 @@ import { attachVuespObjects } from '@server/modules/devices/application/vuespObj
 import { VuespActionTarget } from '@server/modules/devices/application/vuespActionTarget.ts';
 import { AdapterManager } from '@server/modules/adapters/application/adapterManager.ts';
 import { CompositeActionTarget } from '@server/modules/adapters/application/compositeActionTarget.ts';
+import { PhoneAdapter } from '@server/modules/adapters/application/phoneAdapter.ts';
 import { createHubStoreModel } from '@server/shared/storage/hubStoreModel.ts';
 import { AutomationEngine } from '@server/modules/automations/application/automationEngine.ts';
 import { ScriptRuntime } from '@core/application/scriptRuntime.ts';
@@ -150,6 +151,8 @@ export const createHub = ({
     onChange: entityId => core.emitEvent('entity:changed', { entityId, at: Date.now() }),
   });
   const adapters = new AdapterManager(objects);
+  const phoneAdapter = new PhoneAdapter();
+  adapters.register(phoneAdapter);
   const actions = new ActionService({ registry: objects, target: new CompositeActionTarget(new VuespActionTarget(runtime), adapters) });
   core.registerService('actions', actions);
   const historyPath = dataDirectory ? path.join(dataDirectory, 'history.sqlite') : undefined;
@@ -313,6 +316,7 @@ export const createHub = ({
     cloud,
     moduleHost,
     moduleCatalog,
+    phoneAdapter,
     core,
     objects,
     actions,
