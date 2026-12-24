@@ -1,10 +1,8 @@
 <template>
-  <main class="flex-auto w-full max-w-(--breakpoint-2xl) p-4 md:p-6">
-    <VBreadcrumb :items="[{ name: t('common.home'), path: '/' }, { name: t('common.vuespDevices') }]" class="mb-6" />
-
+  <div>
     <div class="mb-6 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
       <div>
-        <h1 class="text-2xl font-semibold text-gray-dark-40 dark:text-white">{{ t('devices.title') }}</h1>
+        <h1>{{ t('devices.title') }}</h1>
         <p class="mt-2 max-w-2xl text-sm text-gray-dark-25 dark:text-gray-main">{{ t('devices.subtitle') }}</p>
       </div>
 
@@ -52,9 +50,6 @@
           <span class="size-2 rounded-full bg-cyan-main" />
           <span class="text-xs text-gray-dark-25 dark:text-gray-main">{{ t('devices.total', { count: totalCount }) }}</span>
         </div>
-        <span v-if="hasScanned && !foundDevices.length" class="ml-auto text-xs text-gray-dark-25 dark:text-gray-main">
-          {{ t('devices.noNewDevices') }}
-        </span>
       </div>
 
       <VExpandableList
@@ -158,8 +153,6 @@
                 <span>{{ getKindLabel(item.device.kind) }}</span>
                 <span class="text-gray-light-10 dark:text-gray-dark-30">·</span>
                 <span>{{ t('devices.port', { port: item.device.port }) }}</span>
-                <span class="text-gray-light-10 dark:text-gray-dark-30">·</span>
-                <span>{{ t('devices.firmware', { version: formatFirmware(item.device.firmware) }) }}</span>
               </p>
               <p v-if="isLegacyIdRegistered(item.device)" class="mt-1 text-xs text-amber-700 dark:text-amber-300">
                 {{ t('devices.legacyWarning') }}
@@ -192,24 +185,24 @@
       </VExpandableList>
     </VCard>
 
-    <AppDialog v-if="selectedDevice" :title="t('devices.addDialogTitle')" size="sm" @close="selectedDevice = null">
+    <AppDialog v-if="selectedDevice" :title="t('devices.addDialogTitle')" size="md" @close="selectedDevice = null">
       <DialogAddDevice :device="selectedDevice" @add="addDevice" />
     </AppDialog>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useI18n } from 'vue-i18n';
-import { BlockBreadcrumb as VBreadcrumb, VBadge, VButton, VCard, VDropdown, VExpandableList, VIcon, VList } from 'vuesp-components/components';
+import { VBadge, VButton, VCard, VDropdown, VExpandableList, VIcon, VList } from 'vuesp-components/components';
 
 import AppDialog from '@/components/app/AppDialog.vue';
 import DialogAddDevice from '@/components/device/DialogAddDevice.vue';
 import { useAppStore } from '@/stores/AppStore';
 import { useWebSocketStore } from '@/stores/WebSocketStore';
 import { api } from '@/utils/helpers.ts';
-import { mergeDiscoveredDevices } from '@/utils/deviceDiscovery.ts';
+import { isSameDeviceIdentity, mergeDiscoveredDevices } from '@/utils/deviceDiscovery.ts';
 import { getDeviceWebUrl } from '@/utils/deviceUrl.ts';
 import type { TDeviceFormInput, TDeviceKind, TDeviceWithProtocol, IDiscoveredDevice } from '@/types';
 import type { IDeviceListMenu, TDeviceListItem } from './types.ts';
@@ -230,15 +223,9 @@ const removingId = ref<number | null>(null);
 const errorMessage = ref('');
 const successMessage = ref('');
 
-const formatFirmware = (version: number[]): string =>
-  version.length && version.some(value => value !== 0) ? version.join('.') : t('common.unknown');
-
 const isLegacyIdRegistered = (device: IDiscoveredDevice): boolean =>
   registeredDevices.value.some(saved =>
-    saved.protocol !== 'phone'
-    && saved.kind === device.kind
-    && saved.port === device.port
-    && String(saved.deviceId) === String(device.deviceId),
+    saved.protocol !== 'phone' && isSameDeviceIdentity(saved, device),
   );
 
 const isPhoneRecord = (device: TDeviceWithProtocol): boolean => device.protocol === 'phone';
@@ -266,10 +253,7 @@ const getStatus = (device: TDeviceWithProtocol, states: Record<string, unknown>)
 
 const isDiscoveredRegistered = (device: IDiscoveredDevice): boolean =>
   registeredDevices.value.some(saved =>
-    saved.protocol !== 'phone'
-    && saved.kind === device.kind
-    && saved.port === device.port
-    && (saved.ip === device.ip || String(saved.deviceId) === String(device.deviceId)),
+    saved.protocol !== 'phone' && isSameDeviceIdentity(saved, device),
   );
 
 const listItems = computed<TDeviceListItem[]>(() => {
@@ -283,7 +267,7 @@ const listItems = computed<TDeviceListItem[]>(() => {
       .filter(device => !isDiscoveredRegistered(device))
       .map(device => ({
         kind: 'discovered' as const,
-        key: `discovered:${device.kind}:${device.port}:${device.ip}`,
+        key: `discovered:${device.kind}:${device.deviceId}`,
         device,
       })),
   ];
@@ -346,11 +330,7 @@ const addDevice = async (device: TDeviceFormInput): Promise<void> => {
   try {
     const added = await api.post<TDeviceWithProtocol>('/device/', { body: JSON.stringify(device) });
     registeredDevices.value = [...registeredDevices.value, added];
-    foundDevices.value = foundDevices.value.filter(found => !(
-      found.kind === added.kind
-      && found.port === added.port
-      && (found.ip === added.ip || String(found.deviceId) === String(added.deviceId))
-    ));
+    foundDevices.value = foundDevices.value.filter(found => !isSameDeviceIdentity(found, added));
     selectedDevice.value = null;
     successMessage.value = t('devices.messages.added', { name: added.name });
     await restartService();

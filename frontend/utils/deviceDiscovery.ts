@@ -12,31 +12,38 @@ export interface IDiscoveredRegistryDevice {
   ip: string;
 }
 
+export const isSameDeviceIdentity = (
+  left: { kind?: TDeviceKind; deviceId?: number | string },
+  right: { kind?: TDeviceKind; deviceId?: number | string },
+): boolean => {
+  if (left.kind === undefined || right.kind === undefined) return false;
+  if (left.deviceId === undefined || right.deviceId === undefined) return false;
+  return left.kind === right.kind && String(left.deviceId) === String(right.deviceId);
+};
+
+const deviceIdentityKey = (kind: TDeviceKind, deviceId: number | string): string =>
+  `${kind}:${String(deviceId)}`;
+
 const isRegisteredMatch = (found: IDiscoveredDevice, registered: IDiscoveredRegistryDevice): boolean => {
-  const kind = registered.kind ?? 'esp';
-  const port = registered.port ?? (kind === 'esp' ? 80 : 8080);
-  if (kind !== found.kind || port !== found.port) return false;
-  return registered.ip === found.ip
-    || (registered.deviceId !== undefined && String(registered.deviceId) === String(found.deviceId));
+  const kind = registered.protocol === 'phone' ? 'phone' : (registered.kind ?? 'esp');
+  if (kind !== found.kind) return false;
+  return isSameDeviceIdentity(
+    { kind, deviceId: found.deviceId },
+    { kind, deviceId: registered.deviceId },
+  );
 };
 
 export const mergeDiscoveredDevices = (
   scanned: ReadonlyArray<IDiscoveredDevice>,
   registered: ReadonlyArray<IDiscoveredRegistryDevice>,
 ): IDiscoveredDevice[] => {
-  const devices: IDiscoveredDevice[] = [];
-  const seenIds = new Set<string>();
-  const seenIps = new Set<string>();
+  const devices = new Map<string, IDiscoveredDevice>();
 
   for (const found of scanned) {
     if (registered.some(device => isRegisteredMatch(found, device))) continue;
-    const idKey = `${found.kind}:${found.port}:${found.deviceId}`;
-    const ipKey = `${found.kind}:${found.port}:${found.ip}`;
-    if (seenIds.has(idKey) || seenIps.has(ipKey)) continue;
-    devices.push(found);
-    seenIds.add(idKey);
-    seenIps.add(ipKey);
+    // Last announce wins so rescans replace stale cached IP/port.
+    devices.set(deviceIdentityKey(found.kind, found.deviceId), found);
   }
 
-  return devices;
+  return [...devices.values()];
 };

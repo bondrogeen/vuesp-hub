@@ -4,17 +4,6 @@ type Translate = (key: string) => string;
 
 export const createDeviceMenu = (t: Translate): IMenuType[] => [
   {
-    key: 'overview',
-    title: t('common.menuGroups.overview'),
-    items: [
-      { name: t('common.home'), icon: 'home', path: '/' },
-      { name: t('common.dashboard'), icon: 'dashboard', path: '/dashboard/' },
-      { name: t('common.dashboardPreview'), icon: 'dashboard', path: '/dashboard-preview/' },
-      { name: t('areas.title'), icon: 'home', path: '/areas/' },
-      { name: t('panels.title'), icon: 'dashboard', path: '/panels/' },
-    ],
-  },
-  {
     key: 'devices',
     title: t('common.menuGroups.devices'),
     items: [
@@ -40,11 +29,6 @@ export const createDeviceMenu = (t: Translate): IMenuType[] => [
         path: '/modbus/',
       },
       {
-        name: t('scripts.title'),
-        icon: 'code',
-        path: '/scripts/',
-      },
-      {
         name: t('automations.title'),
         icon: 'clock',
         path: '/automations/',
@@ -58,6 +42,16 @@ export const createDeviceMenu = (t: Translate): IMenuType[] => [
         name: t('common.cloud'),
         icon: 'settings',
         path: '/cloud/',
+      },
+      {
+        name: t('common.dashboardPreview'),
+        icon: 'dashboard',
+        path: '/dashboard-preview/',
+      },
+      {
+        name: t('voice.title'),
+        icon: 'speaker',
+        path: '/voice/',
       },
     ],
   },

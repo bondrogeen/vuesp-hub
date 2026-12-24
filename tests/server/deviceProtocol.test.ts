@@ -89,14 +89,35 @@ test('dashboard schema version is validated before tiles are used', async () => 
   assert.equal(parseDashboard({ dashboard: [] })?.length, 0);
 });
 
-test('dashboard keeps the first tile when ids are duplicated', async () => {
+test('dashboard schema v2 reads tiles and drops tabs and tab fields', async () => {
+  const { parseDashboard } = await import('@server/modules/devices/domain/dashboard.ts');
+  const items = parseDashboard({
+    schemaVersion: 2,
+    activeTab: 'main',
+    tabs: [{ id: 'main', name: 'Main' }],
+    tiles: [
+      { id: 'device.status1', tab: 'main', name: 'charge', type: 'info', args: ['device.status1'] },
+      { id: 'device.status1', tab: 'main', name: 'discharge', type: 'info', args: ['device.status1'] },
+      { id: 'device.status2', tab: 'main', name: 'voltage', type: 'info', args: ['device.status2'] },
+    ],
+  });
+  assert.equal(items?.length, 3);
+  assert.deepEqual(items?.map(item => item.id), ['device.status1', 'device.status1', 'device.status2']);
+  assert.ok(items?.every(item => !('tab' in item)));
+  assert.equal(parseDashboard({ schemaVersion: 2 }), null);
+  assert.equal(parseDashboard({ schemaVersion: 2, tiles: 'nope' }), null);
+});
+
+test('dashboard keeps all tiles when ids are duplicated', async () => {
   const { parseDashboard } = await import('@server/modules/devices/domain/dashboard.ts');
   const items = parseDashboard([
     { id: 'device.status3', name: 'charge', type: 'info', args: ['device.status3'] },
     { id: 'device.status3', name: 'discharge', type: 'info', args: ['device.status3'] },
+    { id: 'device.status4', name: 'voltage', type: 'info', args: ['device.status4'] },
   ]);
-  assert.equal(items?.length, 1);
-  assert.equal(items?.[0]?.name, 'charge');
+  assert.equal(items?.length, 3);
+  assert.deepEqual(items?.map(item => item.id), ['device.status3', 'device.status3', 'device.status4']);
+  assert.deepEqual(items?.map(item => item.name), ['charge', 'discharge', 'voltage']);
 });
 
 test('accepts the full parseProtocol shape from default.json', () => {

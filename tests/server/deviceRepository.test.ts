@@ -143,15 +143,47 @@ test('rejects an old database table without kind and port columns', async () => 
   }
 });
 
-test('rejects invalid addresses and duplicate registrations', async () => {
+test('rejects invalid addresses and duplicate kind + deviceId registrations', async () => {
   const repository = await createRepository();
   const device = { deviceId: 1, ip: '192.0.2.22', name: 'Test' };
 
   assert.throws(() => repository.create({ ...device, ip: 'not-an-ip' }), /valid IPv4 or IPv6/);
-  repository.create(device);
-  assert.throws(() => repository.create(device), error =>
-    error instanceof Error && 'code' in error && error.code === 'SQLITE_CONSTRAINT_UNIQUE',
+  const created = repository.create(device);
+  assert.equal(created.ip, '192.0.2.22');
+  assert.throws(() => repository.create({ ...device, ip: '192.0.2.23' }), error =>
+    error instanceof Error &&
+    'code' in error &&
+    error.code === 'SQLITE_CONSTRAINT_UNIQUE' &&
+    /A device with this ID is already registered/.test(error.message),
   );
+
+  // The same deviceId on another kind and the same IP on another deviceId are allowed.
+  const android = repository.create({ deviceId: 1, kind: 'android', ip: '192.0.2.22', name: 'Android twin' });
+  assert.equal(android.kind, 'android');
+  const other = repository.create({ deviceId: 2, ip: '192.0.2.22', name: 'Other device' });
+  assert.equal(other.deviceId, 2);
+
+  // Vuesp devices may be registered before discovery knows their address.
+  const withoutAddress = repository.create({ deviceId: 3, name: 'Address pending' });
+  assert.equal(withoutAddress.ip, '');
+  assert.equal(withoutAddress.port, 80);
+  repository.close();
+});
+
+test('updateEndpoint refreshes only the cached address and port', async () => {
+  const repository = await createRepository();
+  const device = repository.create({ deviceId: 10, ip: '192.0.2.24', name: 'Lamp', port: 80 });
+
+  repository.updateEndpoint(device.id, '192.0.2.25', 8080);
+  const updated = repository.getById(device.id)!;
+  assert.equal(updated.ip, '192.0.2.25');
+  assert.equal(updated.port, 8080);
+  assert.equal(updated.name, 'Lamp');
+  assert.equal(updated.deviceId, 10);
+
+  assert.equal(repository.delete(device.id)!.id, device.id);
+  repository.updateEndpoint(device.id, '192.0.2.26', 80);
+  assert.equal(repository.getAllDeleted()[0]?.ip, '192.0.2.25');
   repository.close();
 });
 
@@ -321,7 +353,7 @@ test('updates device details without decrypting an unchanged password', async ()
   repository.close();
 });
 
-test('soft delete hides a device, frees its address and can be restored', async () => {
+test('soft delete hides a device, frees its identity and can be restored', async () => {
   const repository = await createRepository({});
   const device = repository.create({ deviceId: 1, ip: '192.0.2.30', name: 'Trash me' });
 
@@ -330,9 +362,17 @@ test('soft delete hides a device, frees its address and can be restored', async 
   assert.equal(repository.getById(device.id), null);
   assert.equal(repository.getAllDeleted()[0]?.name, 'Trash me');
 
-  // A deleted address is reusable while the old record stays in the trash.
-  const replacement = repository.create({ deviceId: 1, ip: '192.0.2.30', name: 'Replacement' });
+  // A deleted identity is reusable while the old record stays in the trash.
+  const replacement = repository.create({ deviceId: 1, ip: '192.0.2.31', name: 'Replacement' });
   assert.throws(() => repository.restore(device.id), /already registered/);
+  assert.throws(
+    () => repository.restore(device.id),
+    error =>
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'SQLITE_CONSTRAINT_UNIQUE' &&
+      /A device with this ID is already registered/.test(error.message),
+  );
 
   repository.delete(replacement.id);
   assert.equal(repository.restore(device.id)!.name, 'Trash me');

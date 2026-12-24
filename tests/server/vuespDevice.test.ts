@@ -302,6 +302,51 @@ test('loads the device dashboard into tile list and tags events with ip and name
   assert.equal(init?.name, 'lamp');
 });
 
+test('loads a v2 default dashboard fallback with tiles', async () => {
+  const definition = {
+    enums: { KEY: { INFO: 0 } },
+    structs: {
+      Info: [
+        { name: 'key', type: 'uint8_t' },
+        { name: 'id', type: 'uint32_t' },
+      ],
+    },
+  };
+  const device = new Device(
+    { ip: '192.0.2.33', kind: 'android', port: 8080, reconnectDelay: 10, maxReconnectDelay: 20 },
+    {
+      WebSocketClass: FakeWebSocket,
+      fetchClient: {
+        get: async ({ url }) => {
+          if (url.includes('/fs?file=/tmp/dashboard.json')) throw new Error('not found');
+          if (url.endsWith('/default.json')) {
+            return {
+              data: {
+                struct: definition,
+                schemaVersion: 2,
+                activeTab: 'main',
+                tabs: [{ id: 'main', name: 'Main' }],
+                tiles: [
+                  { id: 'device.output.1', tab: 'main', name: 'output.1', type: 'button', args: ['device.output'] },
+                ],
+              },
+            };
+          }
+          return { data: [] };
+        },
+      },
+    },
+  );
+  devices.push(device);
+
+  device.connect();
+  FakeWebSocket.instances[0].emit('open', {});
+  await delay(10);
+
+  assert.equal(device.list.length, 1);
+  assert.equal((device.list[0] as { id: string }).id, 'device.output.1');
+});
+
 test('periodically refreshes the dashboard list and emits list only on changes', async () => {
   const definition = {
     enums: { KEY: { INFO: 0 } },
@@ -531,4 +576,165 @@ test('uses the registry id before INFO and opens without waiting for device file
 
   assert.ok(events.includes('open'));
   assert.equal(device.id, 777);
+});
+
+test('resolves the endpoint before connecting and reports address updates', async () => {
+  const updates: Array<{ ip: string; port: number }> = [];
+  const device = new Device(
+    {
+      kind: 'android',
+      recordId: 5,
+      resolveEndpoint: async () => ({ ip: '192.0.2.60', port: 8080 }),
+      onEndpointResolved: endpoint => updates.push(endpoint),
+      reconnectDelay: 10,
+      maxReconnectDelay: 20,
+    },
+    { WebSocketClass: FakeWebSocket },
+  );
+  devices.push(device);
+
+  assert.equal(device.ip, '');
+  assert.equal(device.recordId, 5);
+  assert.equal(await device.connect(), true);
+  assert.equal(FakeWebSocket.instances.length, 1);
+  assert.equal(FakeWebSocket.instances[0].address, 'ws://192.0.2.60:8080/esp');
+  assert.equal(device.ip, '192.0.2.60');
+  assert.equal(device.port, 8080);
+  assert.equal(device.getStatus().ip, '192.0.2.60');
+  assert.equal(device.getInfo().ip, '192.0.2.60');
+  assert.deepEqual(updates, [{ ip: '192.0.2.60', port: 8080 }]);
+
+  assert.equal(await device.connect(), true);
+  assert.equal(FakeWebSocket.instances.length, 1);
+  assert.equal(updates.length, 1);
+});
+
+test('schedules reconnect when discovery cannot resolve the endpoint', async () => {
+  const endpoints: Array<{ ip: string; port: number } | null> = [null, { ip: '192.0.2.61', port: 80 }];
+  let calls = 0;
+  const device = new Device(
+    {
+      resolveEndpoint: async () => endpoints[Math.min(calls++, endpoints.length - 1)] ?? null,
+      reconnectDelay: 10,
+      maxReconnectDelay: 20,
+    },
+    { WebSocketClass: FakeWebSocket },
+  );
+  devices.push(device);
+
+  assert.equal(await device.connect(), false);
+  assert.equal(FakeWebSocket.instances.length, 0);
+
+  await delay(20);
+  assert.equal(calls, 2);
+  assert.equal(FakeWebSocket.instances.length, 1);
+  assert.equal(FakeWebSocket.instances[0].address, 'ws://192.0.2.61:80/esp');
+});
+
+test('resolves a new address on reconnect and reports the endpoint change', async () => {
+  const endpoints = [
+    { ip: '192.0.2.62', port: 80 },
+    { ip: '192.0.2.63', port: 8080 },
+  ];
+  let calls = 0;
+  const updates: Array<{ ip: string; port: number }> = [];
+  const device = new Device(
+    {
+      resolveEndpoint: async () => endpoints[Math.min(calls++, endpoints.length - 1)] ?? null,
+      onEndpointResolved: endpoint => updates.push(endpoint),
+      reconnectDelay: 10,
+      maxReconnectDelay: 20,
+    },
+    { WebSocketClass: FakeWebSocket },
+  );
+  devices.push(device);
+
+  await device.connect();
+  assert.equal(FakeWebSocket.instances[0].address, 'ws://192.0.2.62:80/esp');
+  FakeWebSocket.instances[0].emit('close', 1006, Buffer.alloc(0));
+
+  await delay(20);
+  assert.equal(FakeWebSocket.instances.length, 2);
+  assert.equal(FakeWebSocket.instances[1].address, 'ws://192.0.2.63:8080/esp');
+  assert.equal(device.ip, '192.0.2.63');
+  assert.equal(device.port, 8080);
+  assert.deepEqual(updates, [
+    { ip: '192.0.2.62', port: 80 },
+    { ip: '192.0.2.63', port: 8080 },
+  ]);
+});
+
+test('coalesces repeated connect during resolution and cancels it on disconnect', async () => {
+  let release!: (value: { ip: string; port: number } | null) => void;
+  let calls = 0;
+  const device = new Device(
+    {
+      resolveEndpoint: () => {
+        calls += 1;
+        return new Promise(resolve => {
+          release = resolve;
+        });
+      },
+      reconnectDelay: 10,
+      maxReconnectDelay: 20,
+    },
+    { WebSocketClass: FakeWebSocket },
+  );
+  devices.push(device);
+
+  const first = device.connect();
+  const second = device.connect();
+  assert.equal(calls, 1);
+  assert.equal(first, second);
+  assert.equal(device.disconnect(), true);
+  release({ ip: '192.0.2.64', port: 80 });
+  assert.equal(await first, false);
+
+  await delay(20);
+  assert.equal(FakeWebSocket.instances.length, 0);
+});
+
+test('periodically polls INFO while connected and stops after disconnect', async () => {
+  const definition = {
+    enums: { KEY: { INFO: 0, CUSTOM: 1 } },
+    structs: {
+      Info: [
+        { name: 'key', type: 'uint8_t' },
+        { name: 'id', type: 'uint32_t' },
+      ],
+      Custom: [
+        { name: 'key', type: 'uint8_t' },
+        { name: 'value', type: 'uint16_t' },
+      ],
+    },
+  };
+  const device = new Device(
+    { ip: '192.0.2.70', reconnectDelay: 1000, maxReconnectDelay: 2000, infoRefreshTime: 10 },
+    {
+      WebSocketClass: FakeWebSocket,
+      fetchClient: {
+        get: async ({ url }) => {
+          if (url.endsWith('/default.json')) return { data: { struct: definition, dashboard: [], menu: [] } };
+          return { data: [] };
+        },
+      },
+    },
+  );
+  devices.push(device);
+
+  device.connect();
+  const socket = FakeWebSocket.instances[0];
+  socket.emit('open', {});
+  await delay(5);
+  assert.equal(socket.sent.length, 1);
+
+  await delay(25);
+  assert.ok(socket.sent.length >= 2, `expected periodic INFO, got ${socket.sent.length} frames`);
+  const frame = new Uint8Array(socket.sent[socket.sent.length - 1] as ArrayBuffer);
+  assert.deepEqual([...frame], [0]);
+
+  assert.equal(device.disconnect(), true);
+  const sentAfterDisconnect = socket.sent.length;
+  await delay(30);
+  assert.equal(socket.sent.length, sentAfterDisconnect);
 });

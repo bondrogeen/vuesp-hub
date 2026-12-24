@@ -8,11 +8,8 @@ const t = (key: string) => key;
 test('builds static menu groups with devices list and objects only', () => {
   const menu = createDeviceMenu(t);
 
-  assert.deepEqual(menu.map(group => group.key), ['overview', 'devices', 'services']);
-  assert.deepEqual(
-    menu.find(group => group.key === 'overview')?.items.map(item => item.path),
-    ['/', '/dashboard/', '/dashboard-preview/', '/areas/', '/panels/'],
-  );
+  assert.deepEqual(menu.map(group => group.key), ['devices', 'services']);
+  assert.equal(menu.some(group => group.key === 'overview'), false);
 
   const devices = menu.find(group => group.key === 'devices')!;
   assert.equal(devices.title, 'common.menuGroups.devices');
@@ -22,7 +19,7 @@ test('builds static menu groups with devices list and objects only', () => {
 
   assert.deepEqual(
     menu.find(group => group.key === 'services')?.items.map(item => item.path),
-    ['/modbus/', '/scripts/', '/automations/', '/system/', '/cloud/'],
+    ['/modbus/', '/automations/', '/system/', '/cloud/', '/dashboard-preview/', '/voice/'],
   );
 
   const paths = menu.flatMap(group => group.items.map(item => item.path));

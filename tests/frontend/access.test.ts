@@ -11,10 +11,8 @@ test('role page access uses one defaults table', () => {
   assert.equal(canAccess('viewer', '/admin/users/', DEFAULT_ROLE_PAGES.viewer), false);
   assert.equal(canAccess('user', '/admin/users/', DEFAULT_ROLE_PAGES.user), false);
   assert.equal(ACCESS_PAGES.some(page => (page.key as string) === 'raw'), false);
-  assert.equal(canAccess('viewer', '/panels/', DEFAULT_ROLE_PAGES.viewer), false);
-  assert.equal(canAccess('viewer', '/areas/', DEFAULT_ROLE_PAGES.viewer), false);
-  assert.ok(canAccess('user', '/panels/', DEFAULT_ROLE_PAGES.user));
-  assert.ok(canAccess('user', '/areas/', DEFAULT_ROLE_PAGES.user));
+  assert.equal(ACCESS_PAGES.some(page => (page.key as string) === 'panels'), false);
+  assert.equal(ACCESS_PAGES.some(page => (page.key as string) === 'areas'), false);
   assert.ok(DEFAULT_ROLE_PAGES.viewer.includes('devices'));
 });
 

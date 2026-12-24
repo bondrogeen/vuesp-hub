@@ -66,13 +66,6 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
-    '/areas/': RouteRecordInfo<
-      '/areas/',
-      '/areas',
-      Record<never, never>,
-      Record<never, never>,
-      | never
-    >,
     '/auth/change-password': RouteRecordInfo<
       '/auth/change-password',
       '/auth/change-password',
@@ -157,6 +150,13 @@ declare module 'vue-router/auto-routes' {
       { id: ParamValue<false> },
       | never
     >,
+    '/files/': RouteRecordInfo<
+      '/files/',
+      '/files',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/modbus': RouteRecordInfo<
       '/modbus',
       '/modbus',
@@ -176,20 +176,6 @@ declare module 'vue-router/auto-routes' {
       '/modules/:slug(.*)',
       { slug: ParamValue<true> },
       { slug: ParamValue<false> },
-      | never
-    >,
-    '/panels/': RouteRecordInfo<
-      '/panels/',
-      '/panels',
-      Record<never, never>,
-      Record<never, never>,
-      | never
-    >,
-    '/panels/[id]': RouteRecordInfo<
-      '/panels/[id]',
-      '/panels/:id',
-      { id: ParamValue<true> },
-      { id: ParamValue<false> },
       | never
     >,
     '/profile': RouteRecordInfo<
@@ -268,14 +254,6 @@ declare module 'vue-router/auto-routes' {
     'frontend/pages/admin/users.vue': {
       routes:
         | '/admin/users'
-      views:
-        | never
-      pathParamNames:
-        | never
-    }
-    'frontend/pages/areas/index.vue': {
-      routes:
-        | '/areas/'
       views:
         | never
       pathParamNames:
@@ -377,6 +355,14 @@ declare module 'vue-router/auto-routes' {
       pathParamNames:
         | 'id'
     }
+    'frontend/pages/files/index.vue': {
+      routes:
+        | '/files/'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
     'frontend/pages/modbus.vue': {
       routes:
         | '/modbus'
@@ -400,22 +386,6 @@ declare module 'vue-router/auto-routes' {
         | never
       pathParamNames:
         | 'slug'
-    }
-    'frontend/pages/panels/index.vue': {
-      routes:
-        | '/panels/'
-      views:
-        | never
-      pathParamNames:
-        | never
-    }
-    'frontend/pages/panels/[id].vue': {
-      routes:
-        | '/panels/[id]'
-      views:
-        | never
-      pathParamNames:
-        | 'id'
     }
     'frontend/pages/profile.vue': {
       routes:

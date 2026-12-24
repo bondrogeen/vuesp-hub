@@ -1,17 +1,8 @@
 <template>
-  <main class="flex-auto max-w-(--breakpoint-2xl) p-4 md:p-6">
-    <VBreadcrumb
-      :items="[
-        { name: t('common.home'), path: '/' },
-        { name: t('modules.title'), path: '/modules/' },
-        { name: module?.name ?? label },
-      ]"
-      class="mb-6"
-    />
-
+  <div>
     <div v-if="showHeader" class="mb-6 flex flex-wrap items-end justify-between gap-4">
       <div class="min-w-0">
-        <h1 class="text-2xl font-semibold text-gray-dark-40 dark:text-white">
+        <h1>
           {{ module?.name ?? label }}
         </h1>
         <p v-if="module" class="mt-2 text-sm text-gray-dark-25 dark:text-gray-main">
@@ -89,7 +80,7 @@
     >
       {{ t('modules.notFound') }}
     </p>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -97,7 +88,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 
-import { BlockBreadcrumb as VBreadcrumb, VButton } from 'vuesp-components/components';
+import { VButton } from 'vuesp-components/components';
 
 import { api } from '@/utils/helpers.ts';
 import { isAdmin } from '@/utils/auth.ts';

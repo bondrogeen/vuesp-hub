@@ -1,10 +1,8 @@
 <template>
-  <main class="flex-auto max-w-(--breakpoint-2xl) p-4 md:p-6">
-    <VBreadcrumb :items="[{ name: t('common.home'), path: '/' }, { name: t('admin.users') }]" class="mb-6" />
-
+  <div>
     <div class="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
       <div>
-        <h1 class="text-2xl font-semibold text-gray-dark-40 dark:text-white">{{ t('admin.users') }}</h1>
+        <h1>{{ t('admin.users') }}</h1>
         <p class="mt-2 max-w-2xl text-sm text-gray-dark-25 dark:text-gray-main">{{ t('admin.usersHint') }}</p>
       </div>
 
@@ -140,14 +138,14 @@
         <VButton color="red" :loading="isDeleting" :disabled="isDeleting" @click="removeUser">{{ t('common.remove') }}</VButton>
       </div>
     </VDialog>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
-import { BlockBreadcrumb as VBreadcrumb, VButton, VCheckbox, VDialog, VSelect, VTable, VTextField } from 'vuesp-components/components';
+import { VButton, VCheckbox, VDialog, VSelect, VTable, VTextField } from 'vuesp-components/components';
 
 import { api } from '@/utils/helpers.ts';
 import { getUserId } from '@/utils/auth.ts';

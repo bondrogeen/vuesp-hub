@@ -1,9 +1,7 @@
 <template>
-  <main class="flex-auto max-w-(--breakpoint-2xl) p-4 md:p-6">
-    <VBreadcrumb :items="[{ name: t('common.home'), path: '/' }, { name: t('common.profile') }]" class="mb-6" />
-
+  <div>
     <div class="mb-6">
-      <h1 class="text-2xl font-semibold text-gray-dark-40 dark:text-white">{{ t('profile.title') }}</h1>
+      <h1>{{ t('profile.title') }}</h1>
       <p class="mt-2 text-sm text-gray-dark-25 dark:text-gray-main">{{ t('profile.subtitle') }}</p>
     </div>
 
@@ -54,13 +52,13 @@
         </div>
       </VCard>
     </div>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { BlockBreadcrumb as VBreadcrumb, VButton, VTextField, VCard } from 'vuesp-components/components';
+import { VButton, VTextField, VCard } from 'vuesp-components/components';
 
 import { getRole, getUsername } from '@/utils/auth.ts';
 

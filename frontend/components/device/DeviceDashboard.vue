@@ -18,6 +18,7 @@
         :is="getComponent(tile.type)"
         v-for="(tile, index) in items"
         :key="`${tile.id}:${index}`"
+        :class="duplicateIdSet.has(tile.id) ? 'ring-1 ring-red-500' : ''"
         v-bind="tileProps(tile)"
         @setState="onSetState(tile, $event)"
       >
@@ -33,10 +34,11 @@
 
 <script setup lang="ts">
 import type { Component } from 'vue';
-import { computed } from 'vue';
+import { computed, onBeforeUnmount, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useI18n } from 'vue-i18n';
 import { CardButton, CardDate, CardDimmer, CardInfo, CardInput, CardList, VIcon } from 'vuesp-components/components';
+import { useToast } from 'vuesp-components/composables';
 import type { IDashboardItem, IResolvedDashboardItem } from 'vuesp-dashboard-core';
 
 import { useWebSocketStore } from '@/stores/WebSocketStore';
@@ -44,6 +46,7 @@ import type { TDeviceMain } from '@/stores/WebSocketStore';
 import type { IDeviceListItem } from '@/types';
 import { buildTileCommands, resolveTiles, tileViewIcon } from '@root/shared/dashboardTiles.ts';
 import { isRecordValue } from '@root/shared/device.ts';
+import { findDuplicateTileIds } from '@/utils/dashboardDuplicates.ts';
 
 const props = defineProps<{ device: IDeviceListItem }>();
 
@@ -72,6 +75,39 @@ const isOnline = (state: TDeviceMain): boolean | null => {
 
 const online = computed(() => isOnline(main.value));
 const items = computed(() => resolveTiles(props.device.list ?? [], main.value, props.device.enums));
+const duplicateIds = computed(() => findDuplicateTileIds(props.device.list ?? []));
+const duplicateIdSet = computed(() => new Set(duplicateIds.value));
+
+const toast = useToast();
+
+let duplicateToastId: number | null = null;
+let duplicateKey = '';
+
+const removeDuplicateToast = (): void => {
+  if (duplicateToastId === null) return;
+
+  toast.remove(duplicateToastId);
+  duplicateToastId = null;
+};
+
+watch(
+  duplicateIds,
+  ids => {
+    const key = [...ids].sort().join(', ');
+
+    if (key === duplicateKey) return;
+
+    removeDuplicateToast();
+    duplicateKey = key;
+
+    if (!ids.length) return;
+
+    duplicateToastId = toast.warning(t('dashboard.duplicateIds', { ids: ids.join(', ') }));
+  },
+  { immediate: true }
+);
+
+onBeforeUnmount(removeDuplicateToast);
 
 const tileProps = (tile: IResolvedDashboardItem): Omit<IResolvedDashboardItem, 'id'> => {
   const { id: _id, ...rest } = tile;

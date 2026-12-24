@@ -1,13 +1,8 @@
 <template>
-  <main class="flex-auto max-w-(--breakpoint-2xl) p-4 md:p-6">
-    <VBreadcrumb
-      :items="[{ name: t('common.home'), path: '/' }, { name: t('modules.title') }]"
-      class="mb-6"
-    />
-
+  <div>
     <div class="mb-6 flex flex-wrap items-end justify-between gap-4">
       <div class="min-w-0">
-        <h1 class="text-2xl font-semibold text-gray-dark-40 dark:text-white">
+        <h1>
           {{ t('modules.title') }}
         </h1>
         <p class="mt-2 max-w-2xl text-sm text-gray-dark-25 dark:text-gray-main">
@@ -315,14 +310,14 @@
         </li>
       </ul>
     </VDialog>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
-import { BlockBreadcrumb as VBreadcrumb, VButton, VDialog, VTextField, VIcon, VCard } from 'vuesp-components/components';
+import { VButton, VDialog, VTextField, VIcon, VCard } from 'vuesp-components/components';
 
 import { api } from '@/utils/helpers.ts';
 import { isAdmin } from '@/utils/auth.ts';

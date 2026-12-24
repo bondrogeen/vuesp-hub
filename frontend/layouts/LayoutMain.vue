@@ -3,37 +3,25 @@
     <AppDialog v-if="dialog.value" v-bind="dialog" @close="dialog = { value: false }" />
 
     <div class="hub-shell flex h-screen overflow-hidden">
-      <AppAside :is-sidebar="sidebarToggle" @sidebar="sidebarToggle = $event">
-        <AppNav :groups="getMenu" :is-sidebar="sidebarToggle" :full-path="route.path" @sidebar="sidebarToggle = $event" />
-        <div class="mt-auto pt-4 text-xs text-gray-main dark:text-gray-dark-25" :class="sidebarToggle ? 'lg:hidden' : ''">
-          {{ t('common.appName') }}
-        </div>
+      <AppAside :is-sidebar="sidebarToggle" logo-mono @sidebar="sidebarToggle = $event">
+        <h3
+          class="mb-4 flex h-5 min-h-5 min-w-0 items-center justify-between gap-2 overflow-hidden text-xs uppercase text-gray-main"
+          :class="sidebarToggle ? 'lg:hidden' : ''"
+        >
+          <span class="min-w-0 flex-1 truncate text-gray-main">{{ t('common.appName') }}</span>
+        </h3>
+        <AppNav :items="pinnedMenu" :groups="getMenu" :is-sidebar="sidebarToggle" :full-path="route.path" @sidebar="sidebarToggle = $event" />
       </AppAside>
 
       <div class="relative flex flex-1 flex-col overflow-y-auto overflow-x-hidden scrollbar isolate">
-        <div class="hub-atmosphere -z-10" aria-hidden="true">
-          <span class="hub-orb hub-orb--one" />
-          <span class="hub-orb hub-orb--two" />
-          <span class="hub-orb hub-orb--three" />
-          <span class="hub-spark hub-spark--one" />
-          <span class="hub-spark hub-spark--two" />
-          <span class="hub-scan" />
-        </div>
-
         <AppHeader
           :notifications="headerNotifications"
           :change-theme="appStore.changeTheme"
           :show-logout="false"
+          logo-mono
           @sidebar="sidebarToggle = !sidebarToggle"
           @notif="isNotificationsOpen = !isNotificationsOpen"
         >
-          <template #status>
-            <div class="hidden items-center gap-2 text-xs text-gray-dark-25 dark:text-gray-main lg:flex">
-              <span class="h-2 w-2 rounded-full bg-emerald-500 shadow-green-ring"></span>
-              <span>{{ t('header.localHub') }}</span>
-            </div>
-          </template>
-
           <template #actions>
             <button
               type="button"
@@ -48,13 +36,14 @@
           <template #account>
             <VDropdown left="unset" right="0" top="calc(100% + 10px)" :title="t('common.account')">
               <template #activator="{ on }">
-                <button type="button" class="flex items-center gap-2 rounded-md p-1.5 pr-2 text-left transition hover:bg-gray-light-30 dark:hover:bg-white/5" @click="on.click($event)">
-                  <span class="flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-cyan-main to-blue-main text-xs font-semibold uppercase text-white shadow-sm">{{ initials }}</span>
-                  <span class="hidden min-w-0 sm:block">
-                    <span class="block truncate text-sm font-medium text-gray-dark-40 dark:text-white">{{ username }}</span>
-                    <span class="block text-xs text-gray-dark-25 dark:text-gray-main">{{ roleLabel }}</span>
-                  </span>
-                  <VIcon name="chevron-down" class="hidden size-4 text-gray-main sm:block" />
+                <button
+                  type="button"
+                  class="flex size-10 items-center justify-center rounded-md transition hover:bg-gray-light-30 dark:hover:bg-white/5"
+                  :aria-label="username"
+                  :title="username"
+                  @click="on.click($event)"
+                >
+                  <span class="flex size-9 items-center justify-center rounded-full bg-gradient-to-br from-cyan-main to-blue-main text-xs font-semibold uppercase text-white shadow-sm">{{ initial }}</span>
                 </button>
               </template>
 
@@ -87,11 +76,11 @@
           @remove="appStore.removeNotification"
           @read="appStore.readNotification"
         >
-          <template #header="{ isNew }">
+          <template #header>
             <div class="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-gray-light-10/70 bg-white/75 px-3 py-3 backdrop-blur-xl dark:border-white/10 dark:bg-night-main/80">
               <h2 class="font-medium">{{ t('notifications.title') }}</h2>
-              <VButton size="sm" color="gray" class="whitespace-nowrap text-xs" :disabled="!isNew" @click="appStore.readAllNotification">
-                {{ t('notifications.markAllRead') }}
+              <VButton size="sm" color="gray" class="whitespace-nowrap text-xs" :disabled="!headerNotifications.length" @click="appStore.removeAllNotification">
+                {{ t('notifications.clearAll') }}
               </VButton>
             </div>
           </template>
@@ -100,8 +89,12 @@
           </template>
         </AppNotification>
 
-        <div id="device-slot" class="empty:hidden flex justify-end px-4 pt-4 md:px-6"></div>
-        <slot></slot>
+        <main class="flex-auto py-6">
+          <div class="container mx-auto h-full">
+            <div id="device-slot" class="empty:hidden mb-4 flex justify-end"></div>
+            <slot></slot>
+          </div>
+        </main>
       </div>
     </div>
   </div>
@@ -132,7 +125,7 @@ const { t, locale } = useI18n();
 
 const username = computed(() => getUsername() || 'admin');
 const roleLabel = computed(() => t(`admin.roles.${getRole()}`));
-const initials = computed(() => username.value.slice(0, 2).toUpperCase());
+const initial = computed(() => (username.value.trim().slice(0, 1) || 'A').toUpperCase());
 const toggleLocale = (): void => setLocale(locale.value === 'ru' ? 'en' : 'ru');
 const goProfile = (hide: (event: Event) => void) => {
   hide(new Event('click'));
@@ -161,10 +154,16 @@ const loadModules = async (): Promise<void> => {
 const moduleAvailable = (moduleId?: string): boolean =>
   !moduleId || installedModules.value.some(item => item.id === moduleId && item.running);
 
+const pinnedMenu = computed<IMenuItemType[]>(() => [
+  { name: t('common.home'), icon: 'home', path: '/' },
+  { name: t('common.dashboard'), icon: 'dashboard', path: '/dashboard/' },
+  { name: t('common.settings'), icon: 'settings', path: '/profile/' },
+  { name: t('files.title'), icon: 'storage', path: '/files/' },
+  { name: t('scripts.title'), icon: 'script', path: '/scripts/' },
+]);
+
 const getMenu = computed(() => {
   const groups = createDeviceMenu(t);
-  const overview = groups.find(group => group.key === 'overview');
-  overview?.items.push({ name: t('voice.title'), icon: 'speaker' as const, path: '/voice/' });
 
   const moduleItems: IMenuItemType[] = [];
   const moduleGroups = new Map<string, { name: string; icon: IMenuItemType['icon']; order: number; children: IMenuChildType[] }>();
@@ -219,14 +218,6 @@ const getMenu = computed(() => {
       ],
     });
   }
-
-  groups.push({
-    key: 'settings',
-    title: t('common.menuGroups.settings'),
-    items: [
-      { name: t('common.profile'), icon: 'user' as const, path: '/profile/' },
-    ],
-  });
 
   return groups
     .map(group => ({

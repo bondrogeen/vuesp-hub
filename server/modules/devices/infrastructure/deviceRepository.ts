@@ -60,6 +60,8 @@ export interface IDeviceRepository {
   getById(id: number | string, options: { includeCredentials: true }): IDeviceConnectionRecord | null;
   create(input: unknown): IDeviceRecord;
   update(id: number | string, input: unknown): IDeviceRecord | null;
+  /** Refreshes the cached endpoint learned from UDP discovery. */
+  updateEndpoint(id: number, ip: string, port: number): void;
   /** Soft delete: the record stays in the database and can be restored. */
   delete(id: number | string): IDeviceRecord | null;
   restore(id: number | string): IDeviceRecord | null;
@@ -122,8 +124,9 @@ export const createDeviceRepository = async ({
   }
 
   database.exec(`
-    CREATE UNIQUE INDEX IF NOT EXISTS devices_vuesp_ip_active
-      ON devices(ip) WHERE protocol = 'vuesp' AND deleted_at IS NULL;
+    DROP INDEX IF EXISTS devices_vuesp_ip_active;
+    CREATE UNIQUE INDEX IF NOT EXISTS devices_vuesp_kind_device_active
+      ON devices(kind, device_id) WHERE protocol = 'vuesp' AND deleted_at IS NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS devices_phone_key_active
       ON devices(device_key) WHERE protocol = 'phone' AND deleted_at IS NULL;
   `);
@@ -167,20 +170,22 @@ export const createDeviceRepository = async ({
     return options?.includeCredentials ? withCredentials(row) : toDevice(row);
   }
 
-  const validateNameAndAddress = (name: string, ip: string) => {
-    if (isIP(ip) === 0) throw new TypeError('A valid IPv4 or IPv6 address is required');
+  const validateNameAndAddress = (name: string, ip: string, requireAddress: boolean) => {
+    if (requireAddress ? !ip || isIP(ip) === 0 : ip !== '' && isIP(ip) === 0) {
+      throw new TypeError('A valid IPv4 or IPv6 address is required');
+    }
     if (!name || name.length > 64) throw new TypeError('Name must contain 1 to 64 characters');
     return { name, ip };
   };
   const duplicateError = (message: string) =>
     Object.assign(new Error(message), { code: 'SQLITE_CONSTRAINT_UNIQUE' });
-  const assertUniqueAddress = (ip: string, id: number | string = 0) => {
+  const assertUniqueDevice = (kind: TDeviceKind, deviceId: number, id: number | string = 0) => {
     const duplicate = rows(
-      "SELECT id FROM devices WHERE protocol = 'vuesp' AND ip = ? AND id != ? AND deleted_at IS NULL",
-      [ip, Number(id) || 0],
+      "SELECT id FROM devices WHERE protocol = 'vuesp' AND kind = ? AND device_id = ? AND id != ? AND deleted_at IS NULL",
+      [kind, deviceId, Number(id) || 0],
     )[0];
     if (!duplicate) return;
-    throw duplicateError('A device at this IP address is already registered');
+    throw duplicateError('A device with this ID is already registered');
   };
   const assertUniquePhoneKey = (deviceKey: string, id: number | string = 0) => {
     const duplicate = rows(
@@ -198,7 +203,7 @@ export const createDeviceRepository = async ({
     create(input) {
       const parsed = parseDeviceCreateInput(input);
       const protocol = parsed.protocol ?? 'vuesp';
-      const { name, ip } = validateNameAndAddress(parsed.name, parsed.ip);
+      const { name, ip } = validateNameAndAddress(parsed.name, parsed.ip ?? '', protocol === 'phone');
 
       if (protocol === 'phone') {
         const deviceKey = String(parsed.deviceId);
@@ -225,7 +230,7 @@ export const createDeviceRepository = async ({
         return device;
       }
 
-      assertUniqueAddress(ip);
+      assertUniqueDevice(parsed.kind ?? 'esp', Number(parsed.deviceId));
       const result = run(`
         INSERT INTO devices (uuid, protocol, device_id, kind, port, name, ip, firmware, username, password, added_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -253,7 +258,7 @@ export const createDeviceRepository = async ({
       const current = { ...toDevice(currentRow), username: String(currentRow.username) };
       const parsed = parseDeviceUpdateInput(input);
       const updated = { ...current, ...parsed };
-      const { name, ip } = validateNameAndAddress(updated.name, updated.ip);
+      const { name, ip } = validateNameAndAddress(updated.name, updated.ip, current.protocol === 'phone');
 
       if (current.protocol === 'phone') {
         run(
@@ -263,7 +268,9 @@ export const createDeviceRepository = async ({
         return getById(id);
       }
 
-      assertUniqueAddress(ip, id);
+      if (parsed.kind !== undefined && parsed.kind !== current.kind) {
+        assertUniqueDevice(parsed.kind, Number(current.deviceId), id);
+      }
       if (Object.hasOwn(parsed, 'password')) {
         const password = parsed.password ? secretProvider.encrypt(parsed.password) : null;
         run(`
@@ -281,6 +288,13 @@ export const createDeviceRepository = async ({
       return getById(id);
     },
 
+    updateEndpoint(id, ip, port) {
+      run(
+        'UPDATE devices SET ip = ?, port = ? WHERE id = ? AND deleted_at IS NULL',
+        [ip, Number(port), Number(id)],
+      );
+    },
+
     delete(id) {
       const device = getById(id);
       if (!device) return null;
@@ -295,7 +309,7 @@ export const createDeviceRepository = async ({
       if (device.protocol === 'phone') {
         assertUniquePhoneKey(String(device.deviceId), device.id);
       } else {
-        assertUniqueAddress(device.ip, device.id);
+        assertUniqueDevice(device.kind, Number(device.deviceId), device.id);
       }
       run('UPDATE devices SET deleted_at = NULL WHERE id = ?', [device.id]);
       return device;

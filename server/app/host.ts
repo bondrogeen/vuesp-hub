@@ -9,6 +9,7 @@ import type { IDeviceConnectionRecord } from '@root/shared/device.ts';
 import type { IAuthService } from '@server/modules/auth/application/authService.ts';
 import type { IAccessRepository } from '@server/modules/access/infrastructure/jsonAccessRepository.ts';
 import { VuespDevices } from '@server/modules/devices/application/vuespDevices.ts';
+import { DeviceDiscovery } from '@server/modules/devices/application/deviceDiscovery.ts';
 import { attachVuespObjects } from '@server/modules/devices/application/vuespObjectAdapter.ts';
 import { VuespActionTarget } from '@server/modules/devices/application/vuespActionTarget.ts';
 import { AdapterManager } from '@server/modules/adapters/application/adapterManager.ts';
@@ -17,6 +18,7 @@ import { PhoneAdapter } from '@server/modules/adapters/application/phoneAdapter.
 import { createHubStoreModel } from '@server/shared/storage/hubStoreModel.ts';
 import { AutomationEngine } from '@server/modules/automations/application/automationEngine.ts';
 import { ScriptRuntime } from '@core/application/scriptRuntime.ts';
+import { ensureScriptExamples } from '@server/modules/scripts/application/scriptExamples.ts';
 import { BackupService } from '@server/modules/backup/application/backupService.ts';
 import { Watchdog, type IWatchdogTarget } from '@core/application/watchdog.ts';
 import { AuditLog } from '@server/modules/audit/application/auditLog.ts';
@@ -116,10 +118,24 @@ export const createHub = ({
   modulesDirectory,
   modulesCatalogUrl,
 }: IHubOptions): IHub => {
+  const deviceDiscovery = new DeviceDiscovery();
+  const updateDeviceEndpoint = async (recordId: number, endpoint: { ip: string; port: number }): Promise<void> => {
+    try {
+      const model = await getDeviceModel();
+      model.updateEndpoint(recordId, endpoint.ip, endpoint.port);
+    } catch (error) {
+      core.log(`Device ${recordId} endpoint cache update failed: ${errorMessage(error)}`, 'error', 'devices');
+    }
+  };
   const runtime = new DeviceRuntime<IDeviceConnectionRecord>({
     loadDevices: async () => (await getDeviceModel()).getAll({ includeCredentials: true })
       .filter(device => device.protocol === 'vuesp'),
-    createConnections: devices => new VuespDevices(devices),
+    createConnections: devices => new VuespDevices(devices, {
+      resolveEndpoint: (kind, deviceId) => deviceDiscovery.resolve(kind, deviceId),
+      onEndpointResolved: (recordId, endpoint) => {
+        void updateDeviceEndpoint(recordId, endpoint);
+      },
+    }),
   });
 
   const core = new Core();
@@ -181,8 +197,32 @@ export const createHub = ({
     now: () => Date.now(),
   });
   core.registerService('automation', automation);
+  const scriptStore = effectiveStoreModel('scripts');
   const scripts = scriptRunnerPath
-    ? new ScriptRuntime({ registry: objects, actions, ...(historyStore ? { history: historyStore } : {}), runnerPath: scriptRunnerPath })
+    ? new ScriptRuntime({
+        registry: objects,
+        actions,
+        ...(historyStore ? { history: historyStore } : {}),
+        ...(stateStore ? { stateStore } : {}),
+        ...(dataDirectory ? { dataDirectory } : {}),
+        scripts: {
+          getByName: async name => {
+            const records = await scriptStore.getAll();
+            const record = records.find(item => item.name === name);
+            if (!record) return null;
+            return {
+              id: record.id,
+              name: typeof record.name === 'string' ? record.name : name,
+              code: typeof record.code === 'string' ? record.code : '',
+              ...(typeof record.timeoutMs === 'number' ? { timeoutMs: record.timeoutMs } : {}),
+              ...(typeof record.memoryMb === 'number' ? { memoryMb: record.memoryMb } : {}),
+              ...(typeof record.enabled === 'boolean' ? { enabled: record.enabled } : {}),
+              permissions: record.permissions,
+            };
+          },
+        },
+        runnerPath: scriptRunnerPath,
+      })
     : undefined;
   if (scripts) core.registerService('scripts', scripts);
   const backup = dataDirectory ? new BackupService({ dataDirectory, appVersion: APP_VERSION }) : undefined;
@@ -318,6 +358,7 @@ export const createHub = ({
     moduleHost,
     moduleCatalog,
     phoneAdapter,
+    deviceDiscovery,
     core,
     objects,
     actions,
@@ -355,7 +396,11 @@ export const createHub = ({
     await automation.start();
     historyRecorder?.start();
     cloud?.start();
+    await deviceDiscovery.start();
     await runtime.start();
+    await ensureScriptExamples(scriptStore).catch(error => {
+      core.log(`Script examples seeding failed: ${errorMessage(error)}`, 'error', 'scripts');
+    });
     await http.createExpress();
     await core.init();
     // Modules are optional; never block the base hub startup on them.
@@ -382,6 +427,7 @@ export const createHub = ({
       () => cloud?.stop(),
       () => moduleHost?.stopAll(),
       () => runtime.stop(),
+      () => deviceDiscovery.stop(),
       () => closeDeviceModel?.(),
       () => stateStore?.close(),
       () => historyStore?.close(),

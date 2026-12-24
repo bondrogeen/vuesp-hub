@@ -28,6 +28,7 @@ import { MODULE_FRAME_CSP, MODULE_FRAME_HTML, MODULE_FRAME_PATH } from '@server/
 import { createRouter } from './router.ts';
 import type { ICloudService } from '@server/modules/cloud/application/cloudService.ts';
 import type { IDeviceRepository } from '@server/modules/devices/infrastructure/deviceRepository.ts';
+import type { DeviceDiscovery } from '@server/modules/devices/application/deviceDiscovery.ts';
 import type { TStoreModelFactory } from '@shared/stores/types.ts';
 import type { IAccessRepository } from '@server/modules/access/infrastructure/jsonAccessRepository.ts';
 import { createAccessRouter } from '@server/modules/access/api/accessRoutes.ts';
@@ -51,6 +52,7 @@ interface ServerOptions {
   staticDirectory?: string;
   deviceRuntime: DeviceRuntime<unknown>;
   getDeviceModel: () => Promise<IDeviceRepository>;
+  deviceDiscovery?: DeviceDiscovery;
   storeModel: TStoreModelFactory;
   serialSettingsStore: ISettingsStore;
   auth?: IAuthService;
@@ -77,6 +79,7 @@ export const server = ({
   staticDirectory,
   deviceRuntime,
   getDeviceModel,
+  deviceDiscovery,
   storeModel,
   serialSettingsStore,
   auth,
@@ -128,7 +131,20 @@ export const server = ({
     app.get('/healthz', (_request: Request, response: Response) => {
       response.json({ status: core?.getHealth().status ?? 'unknown' });
     });
-    if (staticDirectory) app.use(express.static(staticDirectory));
+    if (staticDirectory) {
+      app.use(express.static(staticDirectory, {
+        setHeaders(response, filePath) {
+          if (path.extname(filePath).toLowerCase() === '.html') {
+            response.setHeader('Cache-Control', 'no-cache');
+            return;
+          }
+          const relative = path.relative(staticDirectory, filePath).split(path.sep).join('/');
+          if (relative.startsWith('assets/')) {
+            response.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      }));
+    }
 
     if (moduleHost) {
       // Module UI bundles are static ESM entries served from the installed
@@ -233,7 +249,7 @@ export const server = ({
       );
     }
 
-    const apiRouter = createRouter({ getDeviceModel, storeModel, auth, cloud, moduleHost, moduleCatalog, core, objects, actions, history, automation, scripts, backup, audit, update, adapters });
+    const apiRouter = createRouter({ getDeviceModel, deviceDiscovery, storeModel, auth, cloud, moduleHost, moduleCatalog, core, objects, actions, history, automation, scripts, backup, audit, update, adapters });
     // Mobile LAN access has its own long-lived token and must be mounted
     // before the admin-session middleware for /api/v1.
     if (cloud) app.use('/api/v1/mobile', createMobileRouter({ cloud, objects, actions, storeModel }));
@@ -260,12 +276,21 @@ export const server = ({
     });
 
     if (staticDirectory) {
+      const sendHtml = (response: Response, file: string, next: NextFunction): void => {
+        response.setHeader('Cache-Control', 'no-cache');
+        response.sendFile(file, { root: staticDirectory }, error => {
+          if (error) next();
+        });
+      };
       app.get('/display/preview/', (_request, response, next) => {
+        response.setHeader('Cache-Control', 'no-cache');
         response.sendFile('display/preview.html', { root: staticDirectory }, error => {
           if (error) next();
         });
       });
       app.get('/display/:id/', (request, response, next) => {
+        if (path.extname(request.path)) return next();
+        response.setHeader('Cache-Control', 'no-cache');
         response.sendFile('display/index.html', { root: staticDirectory }, error => {
           if (error) next();
         });
@@ -274,9 +299,14 @@ export const server = ({
         if (request.method !== 'GET' || request.path.startsWith('/api/') || request.path.startsWith('/ws/')) {
           return next();
         }
-        response.sendFile('index.html', { root: staticDirectory }, error => {
-          if (error) next();
-        });
+        const segments = request.path.split('/').filter(Boolean);
+        const isModuleSpaRoute = segments[0] === 'modules' && segments.length > 0 && segments.length <= 3 && !segments.includes('web');
+        const isSpaRoute = request.path.endsWith('/') || isModuleSpaRoute;
+        if (request.path.startsWith('/assets/') || (path.extname(request.path) && !isSpaRoute)) {
+          response.status(404).type('text/plain').send('Not found');
+          return;
+        }
+        sendHtml(response, 'index.html', next);
       });
     }
 

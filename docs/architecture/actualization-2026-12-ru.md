@@ -141,6 +141,34 @@ interface IDeviceTransport {
 - Добавлен CI `vuesp-hub`: install, typecheck, lint, tests, build:hub,
   smoke:hub.
 
+## 3.2. Статус на 2026-12-25
+
+- Версии: `vuesp-hub` 2.0.1, `vuesp-components@7.0.2`, `vuesp` 7.0.1;
+  добавлена зависимость `quickjs-emscripten@^0.32.0`.
+- Студия скриптов hub переведена на общие `ScriptStudio*`
+  (`ScriptStudioToolbar`, `ScriptStudioMetrics`, `ScriptStudioTabs`,
+  `ScriptStudioLogs`, диалоги) и `BytecodeEditor` из `vuesp-components`.
+  Страница `/scripts/` без алертов и подзаголовка, с панелью прав/лимитов
+  и панелью логов.
+- Серверный раннер скриптов заменён с `node:vm` на QuickJS-WASM в
+  изолированном дочернем процессе (отдельный процесс на каждый запуск),
+  с лимитами времени/памяти/стека и общим бюджетом запусков; права по
+  умолчанию read-only; файлы скрипта вынесены в отдельный каталог с квотой;
+  HTTP разрешён только по allowlist; вызов других скриптов идёт с
+  пересечением прав. Подробности — в
+  [scripts-sandbox-ru.md](./scripts-sandbox-ru.md).
+- При старте сидятся 6 примеров скриптов (`hello`, `entities`,
+  `vars_counter`, `file_counter`, `http_check`, `call_demo`); мутации и
+  запуск через API требуют роль `admin` (при включённой аутентификации).
+- Страница `/files/` — пустая заглушка. Корневое меню:
+  Главная → Панель → Настройки → Файловая система → Скрипты. Уведомления —
+  «Удалить все». Dashboard предупреждает о дублирующихся ID плиток.
+- Frontend-страницы `areas` и `panels` удалены (`frontend/pages/areas/`,
+  `frontend/pages/panels/`), при этом backend-маршруты `/api/v1/panels` и
+  `/api/v1/areas` в `server/app/router.ts` и legacy-панель мобильного API
+  (`GET /api/v1/mobile/panels/:id`, режим `web` в
+  `GET /api/v1/mobile/display/:deviceId`) остаются.
+
 ## 4. Критерии готовности
 
 - Hub работает с Vuesp 6.7.2 без legacy-веток.

@@ -1,5 +1,5 @@
 <template>
-  <main class="flex-auto max-w-(--breakpoint-2xl) p-4 md:p-6">
+  <div>
     <VCard variant="glass" padding="none" class="relative overflow-hidden px-5 py-10 sm:px-8 sm:py-14">
       <div class="pointer-events-none absolute -right-24 -top-24 size-72 rounded-full bg-cyan-main/15 blur-3xl"></div>
       <div class="pointer-events-none absolute -bottom-32 -left-20 size-80 rounded-full bg-blue-main/10 blur-3xl"></div>
@@ -10,7 +10,7 @@
           {{ t('landing.badge') }}
         </span>
 
-        <h1 class="mt-5 text-3xl font-bold tracking-tight text-gray-dark-40 dark:text-white sm:text-4xl">
+        <h1 class="mt-5">
           {{ t('landing.title') }}
         </h1>
         <p class="mt-4 max-w-2xl text-base leading-relaxed text-gray-dark-25 dark:text-gray-light-10">
@@ -67,7 +67,7 @@
         <p class="mt-4 text-xs text-gray-main dark:text-gray-dark-25">{{ t('landing.roles.current', { role: t(`admin.roles.${currentRole}`) }) }}</p>
       </VCard>
     </section>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">

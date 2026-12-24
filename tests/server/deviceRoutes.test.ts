@@ -70,12 +70,34 @@ test('device API preserves resource response shapes and returns stable validatio
     const duplicate = await fetch(api.url, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
+      body: JSON.stringify({ ...body, ip: '192.0.2.49' }),
     });
     assert.equal(duplicate.status, 409);
     assert.deepEqual(await duplicate.json(), {
-      error: 'A device at this IP address is already registered',
+      error: 'A device with this ID is already registered',
     });
+
+    const withoutAddress = await fetch(api.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceId: 124, name: 'Pending address' }),
+    });
+    assert.equal(withoutAddress.status, 201);
+    const pendingRecord = await withoutAddress.json();
+    assert.equal(pendingRecord.ip, '');
+    assert.equal(pendingRecord.port, 80);
+    assert.equal(pendingRecord.kind, 'esp');
+
+    const android = await fetch(api.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceId: 125, kind: 'android', name: 'Pending android' }),
+    });
+    assert.equal(android.status, 201);
+    const androidRecord = await android.json();
+    assert.equal(androidRecord.ip, '');
+    assert.equal(androidRecord.port, 8080);
+    assert.equal(androidRecord.kind, 'android');
   } finally {
     await api.close();
     repository.close();

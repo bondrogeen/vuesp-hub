@@ -118,3 +118,79 @@ test('serves the dashboard preview page at /display/preview/', async () => {
     await rm(staticDirectory, { recursive: true, force: true });
   }
 });
+
+test('caches hashed assets, revalidates html and returns 404 for missing asset files', async () => {
+  const staticDirectory = await mkdtemp(path.join(tmpdir(), 'vuesp-hub-static-'));
+  const port = await reservePort();
+  const runtime = server({
+    staticDirectory,
+    port,
+    host: '127.0.0.1',
+    deviceRuntime: new DeviceRuntime({
+      loadDevices: async () => [],
+      createConnections: () => {
+        throw new Error('Device connections are not used in this test');
+      },
+    }),
+    getDeviceModel: async () => ({}) as unknown as IDeviceRepository,
+    storeModel: createMemoryStoreModel(),
+    serialSettingsStore: {
+      get: () => undefined,
+      set: () => {},
+    },
+  });
+
+  try {
+    await mkdir(path.join(staticDirectory, 'assets'), { recursive: true });
+    await mkdir(path.join(staticDirectory, 'display'), { recursive: true });
+    await writeFile(path.join(staticDirectory, 'assets', 'panels-abc123.js'), 'console.log("panels");');
+    await writeFile(path.join(staticDirectory, 'index.html'), '<html><body>hub page</body></html>');
+    await writeFile(path.join(staticDirectory, 'display', 'index.html'), '<html><body>display page</body></html>');
+
+    await runtime.createExpress();
+
+    const root = await fetch(`http://127.0.0.1:${port}/`);
+    assert.equal(root.status, 200);
+    assert.match(await root.text(), /hub page/);
+    assert.equal(root.headers.get('cache-control'), 'no-cache');
+
+    const asset = await fetch(`http://127.0.0.1:${port}/assets/panels-abc123.js`);
+    assert.equal(asset.status, 200);
+    assert.equal(asset.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+    assert.match(asset.headers.get('content-type') ?? '', /javascript/);
+
+    const spa = await fetch(`http://127.0.0.1:${port}/dashboard/`);
+    assert.equal(spa.status, 200);
+    assert.match(await spa.text(), /hub page/);
+    assert.equal(spa.headers.get('cache-control'), 'no-cache');
+
+    const moduleSpa = await fetch(`http://127.0.0.1:${port}/modules/vuesp-hub.hello/`);
+    assert.equal(moduleSpa.status, 200);
+    assert.match(await moduleSpa.text(), /hub page/);
+
+    const missingAsset = await fetch(`http://127.0.0.1:${port}/assets/panels-old.js`);
+    assert.equal(missingAsset.status, 404);
+    assert.doesNotMatch(missingAsset.headers.get('content-type') ?? '', /text\/html/);
+    assert.doesNotMatch(await missingAsset.text(), /hub page/);
+
+    const missingFile = await fetch(`http://127.0.0.1:${port}/missing.png`);
+    assert.equal(missingFile.status, 404);
+    assert.doesNotMatch(missingFile.headers.get('content-type') ?? '', /text\/html/);
+
+    const display = await fetch(`http://127.0.0.1:${port}/display/raw-1/`);
+    assert.equal(display.status, 200);
+    assert.match(await display.text(), /display page/);
+    assert.equal(display.headers.get('cache-control'), 'no-cache');
+
+    const missingDisplayAsset = await fetch(`http://127.0.0.1:${port}/display/missing.js`);
+    assert.equal(missingDisplayAsset.status, 404);
+    assert.doesNotMatch(missingDisplayAsset.headers.get('content-type') ?? '', /text\/html/);
+
+    const missingModuleAsset = await fetch(`http://127.0.0.1:${port}/modules/video/cameras/web/missing.js`);
+    assert.equal(missingModuleAsset.status, 404);
+    assert.doesNotMatch(missingModuleAsset.headers.get('content-type') ?? '', /text\/html/);
+  } finally {
+    await runtime.closeExpress();
+    await rm(staticDirectory, { recursive: true, force: true });
+  }
+});

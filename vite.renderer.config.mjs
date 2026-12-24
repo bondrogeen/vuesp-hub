@@ -12,6 +12,7 @@ export default defineConfig({
     optimizeDeps: {
         exclude: ['vuesp-components'],
     },
+    publicDir: fileURLToPath(new URL('./frontend/public', import.meta.url)),
     resolve: {
         dedupe: ['vue', 'vue-router', 'pinia'],
         alias: {

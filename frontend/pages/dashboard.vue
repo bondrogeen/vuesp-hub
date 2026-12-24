@@ -1,10 +1,7 @@
 <template>
-  <main class="flex-auto max-w-(--breakpoint-2xl) p-4 md:p-6">
-    <VBreadcrumb :items="[{ name: t('common.home'), path: '/' }, { name: t('common.dashboard') }]" class="mb-6" />
-
+  <div>
     <div class="mb-6">
-      <h1 class="text-2xl font-semibold text-gray-dark-40 dark:text-white">{{ t('dashboard.title') }}</h1>
-      <p class="mt-2 text-sm text-gray-dark-25 dark:text-gray-main">{{ t('dashboard.subtitle') }}</p>
+      <h1>{{ t('dashboard.title') }}</h1>
     </div>
 
     <VCard v-if="!list.length" :title="t('dashboard.devices')" hover>
@@ -14,14 +11,14 @@
     <template v-else>
       <DeviceDashboard v-for="device in list" :key="device.ip" :device="device" />
     </template>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { onMounted, watch } from 'vue';
 import { storeToRefs } from 'pinia';
 import { useI18n } from 'vue-i18n';
-import { BlockBreadcrumb as VBreadcrumb, VCard } from 'vuesp-components/components';
+import { VCard } from 'vuesp-components/components';
 
 import DeviceDashboard from '@/components/device/DeviceDashboard.vue';
 import { useWebSocketStore } from '@/stores/WebSocketStore';

@@ -1,7 +1,11 @@
 <template>
-  <component :is="layout">
-    <router-view />
-  </component>
+  <AppBackdrop variant="hub" />
+  <div class="relative z-10">
+    <component :is="layout">
+      <router-view />
+    </component>
+  </div>
+  <VToastHost />
 </template>
 
 <script setup lang="ts">
@@ -10,6 +14,7 @@ import { computed, onBeforeUnmount, onMounted, watch, type Component } from 'vue
 import { useAppStore } from '@/stores/AppStore';
 import { useWebSocketStore } from '@/stores/WebSocketStore';
 import { isAuthenticated } from '@/utils/auth.ts';
+import { AppBackdrop, VToastHost } from 'vuesp-components/components';
 
 import LayoutEmpty from '@/layouts/LayoutEmpty.vue';
 import LayoutMain from '@/layouts/LayoutMain.vue';

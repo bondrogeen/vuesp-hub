@@ -5,9 +5,12 @@
 `vuesp-components` / `vuesp-dashboard-core`, протокол — в `vuesp-struct`, а
 server/Electron-часть hub остаётся в репозитории `vuesp-hub`.
 
-Актуальное состояние на 2026-12: hub использует `vuesp-components@6.3.4`,
+Актуальное состояние на 2026-12: hub использует `vuesp-components@7.0.2`,
 все страницы устройства нативные, `c-struct-to-json` и `@mhoc/axios-digest-auth` из hub удалены.
-Подробности — в [actualization-2026-12-ru.md](./actualization-2026-12-ru.md).
+Студия скриптов hub использует общие `ScriptStudio*`/`BytecodeEditor`, а серверный
+раннер скриптов переведён на QuickJS-WASM — подробности в
+[scripts-sandbox-ru.md](./scripts-sandbox-ru.md).
+Подробности актуализации — в [actualization-2026-12-ru.md](./actualization-2026-12-ru.md).
 
 ## Общие пакеты
 
@@ -34,7 +37,8 @@ server/Electron-часть hub остаётся в репозитории `vuesp
   `IListItem`.
 - `vuesp-dashboard-core`: `resolveDashboardItem`, `buildDashboardCommands`,
   `getDataValue`, `getParamsData`.
-- `vuesp-struct`: codec; hub уже использует его через `LegacyDeviceProtocol`.
+- `vuesp-struct`: codec; hub уже использует его через `DeviceProtocol`
+  (`server/modules/devices/domain/protocols/deviceProtocol.ts`).
 
 ## P0 — сделано
 
@@ -93,7 +97,8 @@ server/Electron-часть hub остаётся в репозитории `vuesp
 
 - `ServiceStorage`, `ServiceSettings`, `ServiceGPIO` — переиспользовать в hub,
   когда появится адаптер между `useConnection` (device WS) и hub Socket.IO.
-- `ScriptEditor`/`ScriptDialog` — если в hub появится редактирование скриптов.
+- `ScriptEditor`/`ScriptDialog` не используются: редактирование скриптов в hub
+  уже сделано через общие `ScriptStudio*`/`BytecodeEditor`.
 - `BlockScan` — для discovery, если понадобится единый UI.
 
 ## Ограничения и риски

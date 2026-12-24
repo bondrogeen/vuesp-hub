@@ -43,7 +43,8 @@ export interface IDeviceCreateInput {
   port?: number;
   deviceId: number | string;
   name: string;
-  ip: string;
+  /** Required for phone devices. Vuesp devices resolve their address via UDP discovery. */
+  ip?: string;
   firmware?: number[];
   username?: string;
   password?: string;
@@ -187,7 +188,10 @@ export const parseDeviceCreateInput = (value: unknown): IDeviceCreateInput => {
   const name = optionalString(value, 'name', 64)?.trim() ?? '';
   const ip = optionalString(value, 'ip', 45)?.trim() ?? '';
   if (!name) throw new TypeError('Name must contain 1 to 64 characters');
-  if (!ip) throw new TypeError('A valid IPv4 or IPv6 address is required');
+  // Vuesp devices are identified by kind + deviceId and may have no cached
+  // address yet: the hub learns it from UDP announces. Phone devices still
+  // require an explicit address.
+  if (protocol === 'phone' && !ip) throw new TypeError('A valid IPv4 or IPv6 address is required');
 
   return {
     protocol,

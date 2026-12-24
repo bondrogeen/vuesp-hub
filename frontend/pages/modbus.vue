@@ -1,9 +1,7 @@
 <template>
-  <main class="flex-auto max-w-(--breakpoint-2xl) p-4 md:p-6">
-    <VBreadcrumb :items="[{ name: t('common.service'), path: '/' }, { name: t('common.modbus') }]" class="mb-6" />
-
+  <div>
     <div class="mb-6">
-      <h1 class="text-2xl font-semibold text-gray-dark-40 dark:text-white">{{ t('modbus.title') }}</h1>
+      <h1>{{ t('modbus.title') }}</h1>
       <p class="mt-2 text-sm text-gray-dark-25 dark:text-gray-main">{{ t('modbus.subtitle') }}</p>
     </div>
 
@@ -24,13 +22,13 @@
         </div>
       </VCard>
     </div>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { BlockBreadcrumb as VBreadcrumb, VCard } from 'vuesp-components/components';
+import { VCard } from 'vuesp-components/components';
 
 import BlockModBus from '@/components/blocks/modbus/BlockModBus.vue';
 import BlockSerial from '@/components/blocks/modbus/BlockSerial.vue';

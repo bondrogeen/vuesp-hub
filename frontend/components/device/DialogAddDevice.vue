@@ -4,11 +4,7 @@
       <VTextField v-model="name" v-bind="nameAttrs" :label="t('devices.form.name')" />
 
       <template v-if="!isPhone">
-        <VTextField v-model="ip" v-bind="ipAttrs" :label="t('devices.form.ip')" />
-
         <VTextField :model-value="kindLabel" :label="t('devices.form.kind')" disabled />
-
-        <VTextField v-model="port" v-bind="portAttrs" :label="t('devices.form.port')" />
 
         <VTextField v-model="username" v-bind="usernameAttrs" :label="t('devices.form.login')" />
 
@@ -48,24 +44,29 @@ const initialValues: Record<string, unknown> = {
   deviceId: 0,
   protocol: isPhone.value ? 'phone' : 'vuesp',
   kind: isPhone.value ? 'phone' : 'esp',
-  port: isPhone.value ? 8080 : 80,
+  port: String(isPhone.value ? 8080 : 80),
 };
 Object.assign(initialValues, device);
+initialValues.port = String(device.port ?? (isPhone.value ? 8080 : 80));
 
-const validationSchema = isPhone.value
-  ? { name: [required], ip: [], username: [], password: [], deviceId: [], port: [], kind: [] }
-  : { name: [required], ip: [required], username: [], password: [], deviceId: [], port: [required], kind: [] };
+const validationSchema = {
+  name: [required],
+  ip: [],
+  username: [],
+  password: [],
+  deviceId: [],
+  port: [],
+  kind: [],
+};
 
 const { values, defineField, isValid, validate } = useForm({ validationSchema, initialValues });
 const [name, nameAttrs] = defineField<string>('name');
-const [ip, ipAttrs] = defineField<string>('ip');
 const [kind] = defineField<string>('kind');
 const kindLabel = computed<string>(() => {
   if (kind.value === 'android') return t('devices.kindAndroid');
   if (kind.value === 'phone') return t('devices.kindPhone');
   return t('devices.kindEsp');
 });
-const [port, portAttrs] = defineField<string | number>('port');
 const [username, usernameAttrs] = defineField<string>('username');
 const [password, passwordAttrs] = defineField<string>('password');
 const [deviceId] = defineField<string | number>('deviceId');
@@ -83,9 +84,26 @@ const onAdd = () => {
     } as unknown as TDeviceFormInput);
     return;
   }
-  emit('add', {
+
+  const payload: Record<string, unknown> = {
     ...values,
     kind: String(values.kind ?? 'esp'),
-  } as unknown as TDeviceFormInput);
+  };
+
+  const port = Number(values.port);
+  const hasPort = values.port !== undefined
+    && values.port !== null
+    && String(values.port).trim() !== ''
+    && Number.isInteger(port)
+    && port >= 1
+    && port <= 65535;
+  if (hasPort) payload.port = port;
+  else delete payload.port;
+
+  const ip = typeof values.ip === 'string' ? values.ip.trim() : '';
+  if (ip) payload.ip = ip;
+  else delete payload.ip;
+
+  emit('add', payload as unknown as TDeviceFormInput);
 };
 </script>

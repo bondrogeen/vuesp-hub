@@ -7,7 +7,6 @@ import type { GridStack as GridStackInstance } from 'gridstack';
 import 'gridstack/dist/gridstack.min.css';
 
 import {
-  BlockBreadcrumb as VBreadcrumb,
   createBlockContext,
   VBadge,
   VButton,
@@ -418,15 +417,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="max-w-(--breakpoint-2xl) flex-auto p-4 md:p-6">
-    <VBreadcrumb
-      :items="[{ name: t('common.home'), path: '/' }, { name: t('dashboardPreview.title') }]"
-      class="mb-6"
-    />
-
+  <div>
     <div class="mb-6 flex flex-wrap items-end justify-between gap-3">
       <div class="min-w-0">
-        <h1 class="text-2xl font-semibold text-gray-dark-40 dark:text-white">
+        <h1>
           {{ t('dashboardPreview.title') }}
         </h1>
         <p class="mt-2 max-w-2xl text-sm text-gray-dark-25 dark:text-gray-main">
@@ -558,5 +552,5 @@ onBeforeUnmount(() => {
         </VButton>
       </div>
     </VDialog>
-  </main>
+  </div>
 </template>

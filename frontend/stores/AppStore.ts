@@ -57,6 +57,10 @@ export const useAppStore = defineStore('app', {
       this.notifications = this.notifications.map(item => ({ ...item, isNew: 0 }));
       localSet('notifications', this.notifications);
     },
+    removeAllNotification(): void {
+      this.notifications = [];
+      localSet('notifications', this.notifications);
+    },
     removeNotification(notification: Pick<IAppNotification, 'date'>): void {
       this.notifications = this.notifications.filter(item => item.date !== notification.date);
       localSet('notifications', this.notifications);

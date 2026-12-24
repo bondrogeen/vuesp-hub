@@ -1,9 +1,7 @@
 <template>
-  <main class="flex-auto max-w-(--breakpoint-2xl) p-4 md:p-6">
-    <VBreadcrumb :items="[{ name: t('common.home'), path: '/' }, { name: t('admin.access') }]" class="mb-6" />
-
+  <div>
     <div class="mb-6">
-      <h1 class="text-2xl font-semibold text-gray-dark-40 dark:text-white">{{ t('access.title') }}</h1>
+      <h1>{{ t('access.title') }}</h1>
       <p class="mt-2 max-w-2xl text-sm text-gray-dark-25 dark:text-gray-main">{{ t('access.hint') }}</p>
     </div>
 
@@ -50,14 +48,14 @@
         <VButton color="blue" :loading="isSaving" :disabled="isSaving" @click="save">{{ t('access.save') }}</VButton>
       </div>
     </VCard>
-  </main>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 
-import { BlockBreadcrumb as VBreadcrumb, VButton, VCheckbox, VCard } from 'vuesp-components/components';
+import { VButton, VCheckbox, VCard } from 'vuesp-components/components';
 
 import { ACCESS_PAGES, type TAccessPage } from '@/utils/access.ts';
 import { useAccessStore } from '@/stores/AccessStore.ts';

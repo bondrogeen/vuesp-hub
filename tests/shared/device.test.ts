@@ -157,6 +157,37 @@ test('parses phone create inputs with raw unsigned 32-bit device IDs only', () =
   }
 });
 
+test('parses vuesp create inputs without ip and uses kind default ports', () => {
+  assert.deepEqual(
+    parseDeviceCreateInput({ deviceId: 42, name: 'Esp without address' }),
+    {
+      protocol: 'vuesp',
+      kind: 'esp',
+      port: 80,
+      deviceId: 42,
+      firmware: [],
+      ip: '',
+      name: 'Esp without address',
+    },
+  );
+  assert.deepEqual(
+    parseDeviceCreateInput({ deviceId: 43, kind: 'android', ip: '', name: 'Android without address' }),
+    {
+      protocol: 'vuesp',
+      kind: 'android',
+      port: 8080,
+      deviceId: 43,
+      firmware: [],
+      ip: '',
+      name: 'Android without address',
+    },
+  );
+  assert.throws(
+    () => parseDeviceCreateInput({ protocol: 'phone', deviceId: 1001, name: 'Phone without address' }),
+    /A valid IPv4 or IPv6 address is required/,
+  );
+});
+
 test('parses device kind and port with defaults and boundaries', () => {
   assert.deepEqual(
     parseDeviceCreateInput({

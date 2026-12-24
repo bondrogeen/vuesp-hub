@@ -70,6 +70,7 @@ const hubPackage = {
     acorn: rootPackage.dependencies.acorn,
     express: rootPackage.dependencies.express,
     'ffmpeg-static': rootPackage.dependencies['ffmpeg-static'],
+    'quickjs-emscripten': rootPackage.dependencies['quickjs-emscripten'],
     serialport: rootPackage.dependencies.serialport,
     'socket.io': rootPackage.dependencies['socket.io'],
     'vuesp-dashboard-core': rootPackage.dependencies['vuesp-dashboard-core'],

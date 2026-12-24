@@ -17,6 +17,7 @@ import type { TModuleHost } from '@server/module-host/moduleHost.ts';
 import type { TModuleCatalog } from '@server/modules/modules/application/moduleCatalog.ts';
 import modbusRoutes from '@server/modules/serial/api/modbusRoutes.ts';
 import type { IDeviceRepository } from '@server/modules/devices/infrastructure/deviceRepository.ts';
+import type { DeviceDiscovery } from '@server/modules/devices/application/deviceDiscovery.ts';
 import type { TStoreModelFactory } from '@shared/stores/types.ts';
 import type { IAuthService } from '@server/modules/auth/application/authService.ts';
 import type { ICloudService } from '@server/modules/cloud/application/cloudService.ts';
@@ -35,6 +36,7 @@ import { createDashboardPreviewRouter } from '@server/modules/dashboardPreview/a
 
 export const createRouter = ({
   getDeviceModel,
+  deviceDiscovery,
   storeModel,
   auth,
   cloud,
@@ -52,6 +54,7 @@ export const createRouter = ({
   adapters,
 }: {
   getDeviceModel: () => Promise<IDeviceRepository>;
+  deviceDiscovery?: DeviceDiscovery;
   storeModel: TStoreModelFactory;
   auth?: IAuthService;
   cloud?: ICloudService;
@@ -72,7 +75,7 @@ export const createRouter = ({
 
   router.use('/user', createUserRouter(storeModel));
   if (auth) router.use('/users', createUserAdminRouter(auth));
-  router.use('/device', createVuespRouter(getDeviceModel));
+  router.use('/device', createVuespRouter(getDeviceModel, deviceDiscovery));
   if (cloud) router.use('/cloud', createCloudRouter(cloud));
   if (moduleHost) router.use('/modules', createModuleRouter({ moduleHost, auth, catalog: moduleCatalog }));
   if (core) router.use('/system', createSystemRouter(core, backup, audit, update));

@@ -92,19 +92,24 @@ export const parseDashboard = (value: unknown): IDeviceDashboardItem[] | null =>
     }
   }
 
-  if (isRecord(value) && value.schemaVersion !== undefined && value.schemaVersion !== 1) return null;
+  if (isRecord(value) && value.schemaVersion !== undefined && value.schemaVersion !== 1 && value.schemaVersion !== 2) {
+    return null;
+  }
+  // Dashboard schema v2 carries the flat tile list in `tiles`; tabs layout is
+  // owned by the hub and is not part of the hub device payload.
+  if (isRecord(value) && value.schemaVersion === 2) {
+    if (!Array.isArray(value.tiles)) return null;
+    value = value.tiles;
+  }
   const entries = Array.isArray(value) ? value : isRecord(value) ? value.dashboard : null;
   if (!Array.isArray(entries) || entries.length > 100) return null;
 
   const items: IDeviceDashboardItem[] = [];
-  const ids = new Set<string>();
   for (const entry of entries) {
     const item = sanitizeItem(entry);
     if (!item) return null;
-    // Dashboard ids are entity keys. Keep the first tile and skip a duplicate
-    // instead of silently overwriting another entity/history stream.
-    if (ids.has(item.id)) continue;
-    ids.add(item.id);
+    // Keep every valid tile in its original order, including duplicate ids, so
+    // the client can surface duplicated tile ids instead of losing them here.
     items.push(item);
   }
   return items;

@@ -1,22 +1,34 @@
 import { EventEmitter } from 'node:events';
 import Device from './vuespDevice.ts';
 import type { TProtocolEnums } from '@server/modules/devices/domain/protocols/deviceProtocol.ts';
-import type { TDeviceCommandPayload, IDeviceConnectionRecord } from '@root/shared/device.ts';
+import type { TDeviceCommandPayload, TDeviceKind, IDeviceConnectionRecord } from '@root/shared/device.ts';
 
 interface DeviceEvent {
   event: string;
   [key: string]: unknown;
 }
 
+export interface IDeviceEndpoint {
+  ip: string;
+  port: number;
+}
+
+export interface IVuespDevicesOptions {
+  resolveEndpoint?: (kind: TDeviceKind, deviceId: number) => Promise<IDeviceEndpoint | null>;
+  onEndpointResolved?: (recordId: number, endpoint: IDeviceEndpoint) => void;
+}
+
 class VuespDevices extends EventEmitter {
   #list: IDeviceConnectionRecord[];
   #devices: Device[];
   #isConnected: boolean;
-  constructor(list: IDeviceConnectionRecord[]) {
+  #options: IVuespDevicesOptions;
+  constructor(list: IDeviceConnectionRecord[], options: IVuespDevicesOptions = {}) {
     super();
     this.#list = list;
     this.#devices = [];
     this.#isConnected = false;
+    this.#options = options;
     this.init();
   }
 
@@ -35,11 +47,24 @@ class VuespDevices extends EventEmitter {
   async init() {
     try {
       this.#list.forEach((options, index) => {
+        const resolveEndpoint = this.#options.resolveEndpoint;
+        const onEndpointResolved = this.#options.onEndpointResolved;
         this.#devices[index] = new Device({
           ...options,
           deviceId: typeof options.deviceId === 'number' ? options.deviceId : undefined,
           kind: options.kind,
           port: options.port,
+          recordId: options.id,
+          ...(resolveEndpoint && typeof options.deviceId === 'number'
+            ? { resolveEndpoint: () => resolveEndpoint(options.kind, Number(options.deviceId)) }
+            : {}),
+          ...(onEndpointResolved
+            ? {
+                onEndpointResolved: (endpoint: IDeviceEndpoint) => {
+                  onEndpointResolved(options.id, endpoint);
+                },
+              }
+            : {}),
         });
         this.#devices[index].on('*', (payload: DeviceEvent) => this.#onEvent(payload));
       });
@@ -52,7 +77,16 @@ class VuespDevices extends EventEmitter {
   async connection() {
     try {
       this.#list.forEach((_device, index: number) => {
-        this.#devices[index].connect();
+        const device = this.#devices[index];
+        if (!device) return;
+        try {
+          const result = device.connect();
+          if (result instanceof Promise) {
+            void result.catch(error => console.error('Device connection failed:', error));
+          }
+        } catch (error) {
+          console.error('Device connection failed:', error);
+        }
       });
       this.#isConnected = true;
     } catch (error) {

@@ -21,9 +21,9 @@ export interface IDashboardCommand {
  * `set`, `args`) and raw device state stay on the hub; the cloud and LK receive
  * a resolved presentation value plus the metadata needed to render a card.
  *
- * `key` is unique across the hub: dashboard item ids are not unique inside a
- * device dashboard (`device.status3` appears twice on the BMS), so the hub
- * derives a stable key from the device id and the item index.
+ * `key` is unique across the hub: dashboard item ids are not guaranteed to be
+ * unique (for example, manually duplicated tiles), so the hub derives a stable
+ * key from the device id and the item index.
  */
 export interface IPublicDashboardTile {
   key: string;

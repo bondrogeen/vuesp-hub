@@ -1,10 +1,8 @@
 <template>
-	<main class="flex-auto max-w-(--breakpoint-2xl) p-4 md:p-6">
-		<VBreadcrumb :items="[{ name: t('common.home'), path: '/' }, { name: t('cloud.title') }]" class="mb-6" />
-
+	<div>
 		<div class="mb-6 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
 			<div>
-				<h1 class="text-2xl font-semibold text-gray-dark-40 dark:text-white">{{ t('cloud.title') }}</h1>
+				<h1>{{ t('cloud.title') }}</h1>
 				<p class="mt-2 max-w-2xl text-sm text-gray-dark-25 dark:text-gray-main">{{ t('cloud.subtitle') }}</p>
 			</div>
 
@@ -138,13 +136,13 @@
 				</VButton>
 			</div>
 		</section>
-	</main>
+	</div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { BlockBreadcrumb as VBreadcrumb, VButton, VIcon } from 'vuesp-components/components';
+import { VButton, VIcon } from 'vuesp-components/components';
 
 import type { ICloudTilesResult, IPublicDashboardTile } from '@root/shared/dashboardTiles.ts';
 import { api } from '@/utils/helpers.ts';

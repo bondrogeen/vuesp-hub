@@ -22,7 +22,7 @@ export default defineConfig({
       '@core': fileURLToPath(new URL('./core', import.meta.url)),
     },
   },
-  publicDir: false,
+  publicDir: fileURLToPath(new URL('./frontend/public', import.meta.url)),
   build: {
     outDir: 'dist/web',
     emptyOutDir: true,

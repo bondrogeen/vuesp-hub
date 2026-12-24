@@ -4,6 +4,7 @@ import { routes, handleHotUpdate } from 'vue-router/auto-routes';
 import { getMustChangePassword, isAuthenticated } from '@/utils/auth.ts';
 import { useAccessStore } from '@/stores/AccessStore.ts';
 import { withTrailingSlash, withoutTrailingSlash } from '@/utils/path.ts';
+import { isChunkLoadError } from '@/utils/chunkLoadError.ts';
 
 const isDisplayPath = (path: string): boolean => path === '/display' || path.startsWith('/display/');
 
@@ -88,6 +89,36 @@ router.beforeEach(async to => {
 
   return true;
 });
+
+const CHUNK_RELOAD_GUARD_KEY = 'vuesp-hub:chunk-reload-at';
+const CHUNK_RELOAD_COOLDOWN_MS = 10_000;
+
+const reloadForChunkError = (target?: string): void => {
+  if (typeof window === 'undefined') return;
+  const now = Date.now();
+  try {
+    const last = Number(sessionStorage.getItem(CHUNK_RELOAD_GUARD_KEY));
+    if (Number.isFinite(last) && last > 0 && now - last < CHUNK_RELOAD_COOLDOWN_MS) return;
+    sessionStorage.setItem(CHUNK_RELOAD_GUARD_KEY, String(now));
+  } catch {
+    // Without sessionStorage we cannot guarantee the loop guard, so stay put.
+    return;
+  }
+  window.location.assign(target || `${window.location.pathname}${window.location.search}${window.location.hash}`);
+};
+
+router.onError((error, to) => {
+  if (!isChunkLoadError(error)) return;
+  reloadForChunkError(to?.fullPath);
+});
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', event => {
+    if (!isChunkLoadError(event)) return;
+    event.preventDefault();
+    reloadForChunkError();
+  });
+}
 
 if (import.meta.hot) {
   handleHotUpdate(router);

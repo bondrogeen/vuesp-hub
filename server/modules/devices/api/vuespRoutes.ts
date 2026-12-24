@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { scanDevices, type TDiscoveredItem } from './vuespController.ts';
 import type { IDeviceRepository } from '@server/modules/devices/infrastructure/deviceRepository.ts';
+import type { DeviceDiscovery } from '@server/modules/devices/application/deviceDiscovery.ts';
 import { sendApiError, sendApiFailure } from '@shared/http/apiResponse.ts';
 
 const parseDeviceRecordId = (value: string): number => {
@@ -20,17 +21,20 @@ const sendDeviceFailure = (response: Parameters<typeof sendApiFailure>[0], error
     return sendApiError(response, 409, error.message);
   }
   return sendApiFailure(response, error, 'Device API request', {
-    conflictMessage: 'A device at this IP address is already registered',
+    conflictMessage: 'A device with this ID is already registered',
   });
 };
 
-export const createVuespRouter = (getDeviceModel: () => Promise<IDeviceRepository>) => {
+export const createVuespRouter = (
+  getDeviceModel: () => Promise<IDeviceRepository>,
+  discovery?: Pick<DeviceDiscovery, 'scan'>,
+) => {
   const router = Router();
   let activeScan: Promise<TDiscoveredItem[]> | undefined;
 
   router.get('/scan/', async (_req, res) => {
     try {
-      activeScan ??= scanDevices().finally(() => {
+      activeScan ??= (discovery ? discovery.scan() : scanDevices()).finally(() => {
         activeScan = undefined;
       });
       res.json(await activeScan);

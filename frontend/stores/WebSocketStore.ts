@@ -12,6 +12,7 @@ import type {
 import { isDeviceEventPayload, isRecordValue } from '@root/shared/device.ts';
 import { isServiceStatusPayload } from '@root/shared/socket.ts';
 import type { TDeviceSocketAcknowledgement } from '@root/shared/socket.ts';
+import { transformAndroidState } from '@/utils/androidState.ts';
 import { clearSession } from '@/utils/auth.ts';
 import { translate } from '@/i18n/index.ts';
 
@@ -36,6 +37,40 @@ const dallasAddress = (data: Record<string, unknown>): string => {
   return address.map(value => (typeof value === 'number' && value < 16 ? `0${value.toString(16)}` : Number(value).toString(16))).join('');
 };
 
+const getSnapshotKey = (payload: IDeviceEventPayload): string | null => {
+  const id = typeof payload.id === 'number' && Number.isInteger(payload.id) && payload.id >= 0 && payload.id <= 0xffffffff
+    ? payload.id
+    : payload.legacyId;
+  if (typeof id !== 'number' || !Number.isInteger(id) || id < 0 || id > 0xffffffff) return null;
+  return id.toString(16).toUpperCase().padStart(8, '0');
+};
+
+const snapshotSection = (snapshot: Record<string, unknown>, name: string): Record<string, unknown> => {
+  const current = snapshot[name];
+  if (isRecordValue(current)) return current;
+  const section: Record<string, unknown> = {};
+  snapshot[name] = section;
+  return section;
+};
+
+const applySnapshotEntry = (snapshot: Record<string, unknown>, name: string, data: unknown): void => {
+  if (name === 'androidstate') {
+    snapshot.state = isRecordValue(data) ? transformAndroidState(data) : data;
+    delete snapshot.ports;
+    delete snapshot.device;
+    return;
+  }
+  if ((name === 'port' || name === 'device') && Object.hasOwn(snapshot, 'state')) return;
+  if (isRecordValue(data)) {
+    if (name === 'port') snapshotSection(snapshot, 'ports')[String(data.gpio ?? 0)] = data;
+    else if (name === 'dallas') snapshotSection(snapshot, 'dallas')[dallasAddress(data)] = data;
+    else if (name === 'message') snapshotSection(snapshot, 'slots')[String(data.index ?? 0)] = data;
+    else snapshot[name] = data;
+    return;
+  }
+  snapshot[name] = data;
+};
+
 interface StatusAck {
   status?: string;
   message?: string;
@@ -58,6 +93,7 @@ export const useWebSocketStore = defineStore('websocketstore', {
     info: {} as Record<string, unknown>,
     devices: {} as DeviceState,
     mains: {} as Record<string, TDeviceMain>,
+    deviceSnapshots: {} as Record<string, Record<string, unknown>>,
     events: [] as RawDeviceEvent[],
     list: [] as IDeviceListItem[],
     objectDevices: {} as Record<string, IObjectDevice>,
@@ -161,12 +197,18 @@ export const useWebSocketStore = defineStore('websocketstore', {
       if (event === 'message' && key) {
         const name = key.toLowerCase();
         if (isRecordValue(data)) {
-          if (name === 'port') main.ports[String(data.gpio)] = data;
+          if (name === 'port') main.ports[String(data.gpio ?? 0)] = data;
           else if (name === 'dallas') main.dallas[dallasAddress(data)] = data;
           else if (name === 'message') main.slots[String(data.index ?? 0)] = data;
           else main[name] = data;
         } else {
           main[name] = data;
+        }
+
+        const snapshotKey = getSnapshotKey(payload);
+        if (snapshotKey) {
+          const snapshot = (this.deviceSnapshots[snapshotKey] ??= {});
+          applySnapshotEntry(snapshot, name, data);
         }
       }
 
@@ -183,6 +225,37 @@ export const useWebSocketStore = defineStore('websocketstore', {
 
     clearEvents(): void {
       this.events = [];
+    },
+
+    deleteSnapshotPath(pathParts: string[]): void {
+      if (!pathParts.length) return;
+      const parts = pathParts[0] === 'devices' ? pathParts.slice(1) : [...pathParts];
+      if (!parts.length) {
+        this.deviceSnapshots = {};
+        return;
+      }
+
+      let current: unknown = this.deviceSnapshots;
+      for (const part of parts.slice(0, -1)) {
+        if (Array.isArray(current)) {
+          const index = Number(part);
+          if (!Number.isInteger(index) || index < 0 || index >= current.length) return;
+          current = current[index];
+          continue;
+        }
+        if (!isRecordValue(current) || !Object.hasOwn(current, part)) return;
+        current = current[part];
+      }
+
+      const last = parts[parts.length - 1];
+      if (Array.isArray(current)) {
+        const index = Number(last);
+        if (!Number.isInteger(index) || index < 0 || index >= current.length) return;
+        current.splice(index, 1);
+        return;
+      }
+      if (!isRecordValue(current) || !Object.hasOwn(current, last)) return;
+      delete current[last];
     },
 
     sendDevice({ ip, name, comm, data }: TTargetedDeviceCommand, done?: (ack: TDeviceSocketAcknowledgement) => void): void {
