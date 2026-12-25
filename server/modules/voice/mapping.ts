@@ -1,4 +1,5 @@
 import type { IEntity } from '@core/application/objectRegistry.ts';
+import type { ILogicalDeviceView } from '@server/modules/logical/domain/types.ts';
 
 export type THaDomain =
   | 'light'
@@ -29,6 +30,8 @@ export interface IVoiceSnapshot {
 export interface IHaWriteTarget {
   deviceId: string;
   entityKey: string;
+  logicalId?: string;
+  capability?: string;
   kind: 'bool' | 'number' | 'enum';
   min?: number;
   max?: number;
@@ -46,6 +49,8 @@ export interface IHaEntity {
   area: string;
   deviceId: string;
   sourceKey: string;
+  logicalId?: string;
+  capability?: string;
   state: string;
   attributes: Record<string, THaAttributeValue>;
   write?: IHaWriteTarget;
@@ -260,6 +265,23 @@ const uniqueName = (
   let index = 2;
   while (set.has(`${withHint} ${index}`.toLowerCase())) index += 1;
   return reserve(`${withHint} ${index}`);
+};
+
+const uniqueLogicalEntityId = (
+  domain: THaDomain,
+  base: string,
+  usedIds: Set<string>,
+): { id: string; objectId: string } => {
+  let objectId = base;
+  let id = `${domain}.${objectId}`;
+  let index = 2;
+  while (usedIds.has(id)) {
+    objectId = `${base}_${index}`;
+    id = `${domain}.${objectId}`;
+    index += 1;
+  }
+  usedIds.add(id);
+  return { id, objectId };
 };
 
 const uniqueEntityId = (
@@ -489,6 +511,118 @@ const mapSensor = (context: IMapContext, device: IVoiceSnapshotDevice, entity: I
     state: boolean ? 'on' : 'off',
     attributes: { device_class: binaryClass },
   });
+};
+
+const logicalSensorState = (value: unknown): string => {
+  if (value === undefined || value === null) return 'unknown';
+  if (typeof value === 'boolean') return value ? 'on' : 'off';
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : 'unknown';
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+};
+
+/**
+ * Maps logical devices to the Home Assistant entity shape. Writable on/off
+ * capabilities become lights when their name, aliases or icon mention a light
+ * and switches otherwise; read-only on/off becomes a binary sensor.
+ */
+const hasLogicalWriteBinding = (device: ILogicalDeviceView, capabilityKey: string): boolean =>
+  device.bindings.some(binding =>
+    binding.capabilityKey === capabilityKey
+    && (binding.direction === 'write' || binding.direction === 'both'),
+  );
+
+const logicalIsLight = (device: ILogicalDeviceView): boolean => {
+  const text = [device.name, ...device.aliases].join(' ');
+  return LIGHT_ICON.test(device.icon ?? '') || LIGHT_TEXT.test(text);
+};
+
+export const mapLogicalDevicesToEntities = (devices: readonly ILogicalDeviceView[]): IHaEntity[] => {
+  const mapped: IHaEntity[] = [];
+  const usedNames = new Map<THaDomain, Set<string>>();
+  const usedIds = new Set<string>();
+
+  for (const device of devices) {
+    if (device.expose.ha === false) continue;
+    const baseId = slug(device.logicalId);
+    const deviceName = device.name.trim() || device.logicalId;
+    const area = device.area ?? '';
+    const deviceId = device.parentDeviceId ?? device.logicalId;
+    const aliases: Record<string, THaAttributeValue> = device.aliases.length
+      ? { aliases: [...device.aliases] }
+      : {};
+    for (const capability of device.capabilities) {
+      const objectIdBase = capability.key === 'power' || device.capabilities.length === 1
+        ? baseId
+        : `${baseId}_${slug(capability.key)}`;
+      const capabilityState = device.state?.[capability.key];
+      if (capability.type === 'on_off') {
+        const writable = capability.access === 'rw' && hasLogicalWriteBinding(device, capability.key);
+        const domain: THaDomain = writable
+          ? (logicalIsLight(device) ? 'light' : 'switch')
+          : 'binary_sensor';
+        const { id, objectId } = uniqueLogicalEntityId(domain, objectIdBase, usedIds);
+        const name = uniqueName(domain, deviceName, capability.key, usedNames);
+        const on = truthy(capabilityState?.value);
+        const write: IHaWriteTarget | undefined = writable
+          ? {
+              deviceId,
+              entityKey: capability.key,
+              logicalId: device.logicalId,
+              capability: capability.key,
+              kind: 'bool',
+            }
+          : undefined;
+        mapped.push({
+          id,
+          objectId,
+          name,
+          domain,
+          area,
+          deviceId,
+          sourceKey: capability.key,
+          logicalId: device.logicalId,
+          capability: capability.key,
+          state: on ? 'on' : 'off',
+          attributes: aliases,
+          ...(write ? { write } : {}),
+        });
+        continue;
+      }
+      if (capability.access !== 'r') continue;
+      if (
+        capability.type !== 'sensor'
+        && capability.type !== 'number'
+        && capability.type !== 'enum'
+        && capability.type !== 'text'
+        && capability.type !== 'color'
+      ) continue;
+      const domain: THaDomain = 'sensor';
+      const { id, objectId } = uniqueLogicalEntityId(domain, objectIdBase, usedIds);
+      const name = uniqueName(domain, deviceName, capability.key, usedNames);
+      const attributes: Record<string, THaAttributeValue> = { ...aliases };
+      if (capability.unit) attributes.unit_of_measurement = capability.unit;
+      mapped.push({
+        id,
+        objectId,
+        name,
+        domain,
+        area,
+        deviceId,
+        sourceKey: capability.key,
+        logicalId: device.logicalId,
+        capability: capability.key,
+        state: logicalSensorState(capabilityState?.value),
+        attributes,
+      });
+    }
+  }
+
+  return mapped;
 };
 
 /**

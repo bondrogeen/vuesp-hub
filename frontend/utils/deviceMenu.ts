@@ -17,6 +17,11 @@ export const createDeviceMenu = (t: Translate): IMenuType[] => [
         icon: 'list-check',
         path: '/device/objects/',
       },
+      {
+        name: t('logical.title'),
+        icon: 'bulb',
+        path: '/logical/',
+      },
     ],
   },
   {

@@ -157,6 +157,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/logical/': RouteRecordInfo<
+      '/logical/',
+      '/logical',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/modbus': RouteRecordInfo<
       '/modbus',
       '/modbus',
@@ -358,6 +365,14 @@ declare module 'vue-router/auto-routes' {
     'frontend/pages/files/index.vue': {
       routes:
         | '/files/'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'frontend/pages/logical/index.vue': {
+      routes:
+        | '/logical/'
       views:
         | never
       pathParamNames:

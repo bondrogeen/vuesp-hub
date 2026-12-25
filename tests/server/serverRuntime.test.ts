@@ -77,6 +77,39 @@ const reservePort = () =>
     });
   });
 
+test('returns 400 for malformed JSON request bodies', async () => {
+  const port = await reservePort();
+  const runtime = server({
+    port,
+    host: '127.0.0.1',
+    deviceRuntime: new DeviceRuntime({
+      loadDevices: async () => [],
+      createConnections: () => {
+        throw new Error('Device connections are not used in this test');
+      },
+    }),
+    getDeviceModel: async () => ({}) as unknown as IDeviceRepository,
+    storeModel: createMemoryStoreModel(),
+    serialSettingsStore: {
+      get: () => undefined,
+      set: () => {},
+    },
+  });
+
+  try {
+    await runtime.createExpress();
+    const response = await fetch(`http://127.0.0.1:${port}/api/v1/user/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{"broken"',
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'Invalid JSON' });
+  } finally {
+    await runtime.closeExpress();
+  }
+});
+
 test('serves the dashboard preview page at /display/preview/', async () => {
   const staticDirectory = await mkdtemp(path.join(tmpdir(), 'vuesp-hub-static-'));
   const port = await reservePort();

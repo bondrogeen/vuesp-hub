@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.vuesp.hub</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Vuesp Hub</name>
+  <summary>Локальный хаб умного дома и устройств Vuesp</summary>
+  <summary xml:lang="en">Local-first smart home hub for Vuesp devices</summary>
+  <description>
+    <p>Локальный хаб умного дома и устройств Vuesp. Работает в фоне в системном трее, все настройки — в веб-интерфейсе.</p>
+    <p>Поддерживает устройства Vuesp, Modbus, сценарии и скрипты; не требует облака и аккаунта.</p>
+    <p xml:lang="en">Vuesp Hub is a local-first smart home hub for Vuesp devices. It runs in the background in the system tray and is configured in the web interface.</p>
+    <p xml:lang="en">Supports Vuesp devices, Modbus, automations and scripts without cloud or account.</p>
+  </description>
+  <launchable type="desktop-id">vuesp-hub.desktop</launchable>
+  <url type="homepage">https://vuesp.ru</url>
+  <provides><binary>vuesp-hub</binary></provides>
+  <releases>
+    <release version="{{VERSION}}" date="{{DATE}}"/>
+  </releases>
+</component>

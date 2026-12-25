@@ -4,6 +4,7 @@ import type { Request, Response, NextFunction } from 'express';
 
 import type { ActionService } from '@core/application/actionService.ts';
 import type { ObjectRegistry } from '@core/application/objectRegistry.ts';
+import type { LogicalService } from '@server/modules/logical/application/logicalService.ts';
 import { bearerToken } from '@server/modules/auth/api/middleware.ts';
 import type { TStoreModelFactory } from '@shared/stores/types.ts';
 
@@ -14,6 +15,7 @@ export interface IVoiceRouterOptions {
   objects: ObjectRegistry;
   actions: ActionService;
   storeModel: TStoreModelFactory;
+  logical?: LogicalService;
 }
 
 const tokensEqual = (left: string, right: string): boolean => {
@@ -30,17 +32,34 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
  * its own Bearer token because the gateway is not a browser with a session
  * cookie, and it is mounted before the hub session guard.
  */
-export const createVoiceRouter = ({ objects, actions, storeModel }: IVoiceRouterOptions) => {
+export const createVoiceRouter = ({ objects, actions, storeModel, logical }: IVoiceRouterOptions) => {
   const router = Router();
-  const loadEntities = createVoiceCatalog({ objects, storeModel });
+  const loadEntities = createVoiceCatalog({ objects, storeModel, ...(logical ? { logical } : {}) });
   const deps: IMcpDeps = {
     loadEntities,
-    execute: input => actions.execute({
-      deviceId: input.deviceId,
-      entityKey: input.entityKey,
-      value: input.value,
-      source: 'voice',
-    }),
+    execute: input => {
+      if (input.logicalId && input.capability) {
+        if (!logical) {
+          return Promise.resolve({
+            status: 'failed' as const,
+            pending: false,
+            error: { message: 'Logical layer is not available' },
+          });
+        }
+        return logical.execute({
+          logicalId: input.logicalId,
+          capability: input.capability,
+          value: input.value,
+          source: 'voice',
+        });
+      }
+      return actions.execute({
+        deviceId: input.deviceId,
+        entityKey: input.entityKey,
+        value: input.value,
+        source: 'voice',
+      });
+    },
   };
   let warnedOpen = false;
   let warnedDisabled = false;

@@ -1,7 +1,9 @@
+import { timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import type { Duplex } from 'node:stream';
 import WebSocket, { WebSocketServer } from 'ws';
 
+import { bearerToken } from '@server/modules/auth/api/middleware.ts';
 import type { IAuthService } from '@server/modules/auth/application/authService.ts';
 import { readCookie, SESSION_COOKIE } from '@server/shared/security/sessionCookie.ts';
 
@@ -42,6 +44,17 @@ const gatewayToken = (): string | undefined => {
   return token || undefined;
 };
 
+const voiceToken = (): string | undefined => {
+  const token = process.env.VUESP_VOICE_TOKEN?.trim();
+  return token || undefined;
+};
+
+const tokensEqual = (left: string, right: string): boolean => {
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+
 /**
  * Proxies browser WebSocket connections from `/ws/voice` to the GigaEdge voice
  * gateway. Frames are forwarded as-is in both directions (text JSON protocol
@@ -62,11 +75,23 @@ export const attachVoiceWebSocket = (
       return;
     }
     if (auth) {
-      const token = readCookie(request.headers.cookie, SESSION_COOKIE);
-      const user = auth.verify(token);
-      if (!user || user.mustChangePassword) {
-        rejectUpgrade(socket, 401, 'Unauthorized');
-        return;
+      const authorization = request.headers.authorization;
+      if (authorization !== undefined) {
+        const token = bearerToken(authorization);
+        const expected = voiceToken();
+        const allowsVoiceToken = Boolean(token && expected && tokensEqual(token, expected));
+        const user = token && !allowsVoiceToken ? auth.verify(token) : null;
+        if (!token || (!allowsVoiceToken && (!user || user.mustChangePassword))) {
+          rejectUpgrade(socket, 401, 'Unauthorized');
+          return;
+        }
+      } else {
+        const token = readCookie(request.headers.cookie, SESSION_COOKIE);
+        const user = auth.verify(token);
+        if (!user || user.mustChangePassword) {
+          rejectUpgrade(socket, 401, 'Unauthorized');
+          return;
+        }
       }
     }
     if (socket.destroyed) return;

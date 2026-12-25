@@ -52,14 +52,22 @@ export const TOOLS: Record<string, IToolDefinition> = {
 };
 
 export interface IMcpExecuteResult {
-  status: TActionStatus;
+  status: TActionStatus | 'partial';
   pending?: boolean;
   error?: { message?: string };
 }
 
+export interface IMcpExecuteInput {
+  deviceId: string;
+  entityKey: string;
+  value: unknown;
+  logicalId?: string;
+  capability?: string;
+}
+
 export interface IMcpDeps {
   loadEntities: () => Promise<IHaEntity[]>;
-  execute: (input: { deviceId: string; entityKey: string; value: unknown }) => Promise<IMcpExecuteResult>;
+  execute: (input: IMcpExecuteInput) => Promise<IMcpExecuteResult>;
 }
 
 export interface IMcpResponse {
@@ -82,7 +90,7 @@ export const filterTargets = (
   argumentsValue: Record<string, unknown>,
 ): IHaEntity[] => {
   const rawName = argumentsValue.name;
-  const name = (typeof rawName === 'string' ? rawName : rawName == null ? '' : String(rawName)).toLowerCase();
+  const name = (typeof rawName === 'string' ? rawName : rawName == null ? '' : String(rawName)).trim().toLowerCase();
   const rawArea = argumentsValue.area;
   const area = (typeof rawArea === 'string' ? rawArea : rawArea == null ? '' : String(rawArea)).toLowerCase();
   const rawDomain = argumentsValue.domain;
@@ -93,11 +101,16 @@ export const filterTargets = (
       : rawDomain
         ? [String(rawDomain)]
         : [];
-  return entities.filter(entity =>
-    (!name || entity.name.toLowerCase() === name)
-    && (!area || entity.area.toLowerCase() === area)
-    && (!domains.length || domains.includes(entity.domain)),
-  );
+  return entities.filter(entity => {
+    if (name) {
+      const aliases = entity.attributes.aliases;
+      const matchesAlias = Array.isArray(aliases)
+        && aliases.some(alias => typeof alias === 'string' && alias.trim().toLowerCase() === name);
+      if (entity.name.trim().toLowerCase() !== name && !matchesAlias) return false;
+    }
+    return (!area || entity.area.toLowerCase() === area)
+      && (!domains.length || domains.includes(entity.domain));
+  });
 };
 
 const toolName = (tool: string): string => tool.split('__').pop() ?? tool;
@@ -248,13 +261,17 @@ const callTool = async (
 
   for (const { entity, call } of planned) {
     if (call?.target) {
+      const hasLogical = Boolean(call.target.logicalId && call.target.capability);
       const result = await deps.execute({
         deviceId: call.target.deviceId,
         entityKey: call.target.entityKey,
         value: call.value,
+        ...(hasLogical
+          ? { logicalId: call.target.logicalId, capability: call.target.capability }
+          : {}),
       });
-      if (result.status === 'failed') {
-        throw new Error(`${entity.name}: ${result.error?.message ?? 'Action failed'}`);
+      if (result.status === 'failed' || result.status === 'partial') {
+        throw new Error(`${entity.name}: ${result.error?.message ?? (result.status === 'partial' ? 'Action partially failed' : 'Action failed')}`);
       }
       if (result.status === 'timeout') {
         throw new Error(`${entity.name}: ${result.error?.message ?? 'Device did not confirm the command in time'}`);

@@ -12,6 +12,7 @@ export const ACCESS_PAGES = [
   'cloud',
   'modules',
   'voice',
+  'logical',
   'profile',
 ] as const;
 

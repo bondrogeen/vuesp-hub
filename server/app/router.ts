@@ -10,6 +10,7 @@ import { createObjectRouter } from '@server/modules/objects/api/objectRoutes.ts'
 import { createPanelsRouter } from '@server/modules/panels/api/panelRoutes.ts';
 import { createAreasRouter } from '@server/modules/areas/api/areaRoutes.ts';
 import { createActionsRouter } from '@server/modules/actions/api/actionRoutes.ts';
+import { createLogicalRouter } from '@server/modules/logical/api/logicalRoutes.ts';
 import { createHistoryRouter } from '@server/modules/history/api/historyRoutes.ts';
 import { createNotificationsRouter, createRulesRouter, createScenesRouter } from '@server/modules/automations/api/automationRoutes.ts';
 import { createScriptsRouter } from '@server/modules/scripts/api/scriptRoutes.ts';
@@ -24,6 +25,7 @@ import type { ICloudService } from '@server/modules/cloud/application/cloudServi
 import type Core from '@core/core.ts';
 import type { ObjectRegistry } from '@core/application/objectRegistry.ts';
 import type { ActionService } from '@core/application/actionService.ts';
+import type { LogicalService } from '@server/modules/logical/application/logicalService.ts';
 import type { IHistoryStore } from '@core/application/historyStore.ts';
 import type { AutomationEngine } from '@server/modules/automations/application/automationEngine.ts';
 import type { ScriptRuntime } from '@core/application/scriptRuntime.ts';
@@ -45,6 +47,7 @@ export const createRouter = ({
   core,
   objects,
   actions,
+  logical,
   history,
   automation,
   scripts,
@@ -64,6 +67,7 @@ export const createRouter = ({
   core?: Core;
   objects?: ObjectRegistry;
   actions?: ActionService;
+  logical?: LogicalService;
   history?: IHistoryStore;
   automation?: AutomationEngine;
   scripts?: ScriptRuntime;
@@ -94,6 +98,7 @@ export const createRouter = ({
   router.use('/panels', createPanelsRouter(storeModel));
   router.use('/areas', createAreasRouter(storeModel));
   if (actions) router.use('/actions', createActionsRouter(actions, audit));
+  if (logical) router.use('/logical', createLogicalRouter(logical));
   if (history) router.use('/history', createHistoryRouter(history));
   if (automation) {
     router.use('/automations', createRulesRouter(automation, storeModel));

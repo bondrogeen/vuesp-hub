@@ -1,8 +1,8 @@
 {
   "name": "vuesp-hub",
   "productName": "Vuesp Hub",
-  "version": "2.0.1",
-  "description": "Vuesp Hub — локальный хаб умного дома и устройств Vuesp",
+  "version": "2.0.3",
+  "description": "Vuesp Hub - local-first smart home hub for Vuesp devices",
   "main": ".vite/build/main.cjs",
   "scripts": {
     "dev": "electron-forge start",

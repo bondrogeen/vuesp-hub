@@ -9,6 +9,7 @@ import type { DeviceRuntime } from '@core/application/deviceRuntime.ts';
 import type Core from '@core/core.ts';
 import type { ObjectRegistry } from '@core/application/objectRegistry.ts';
 import type { ActionService } from '@core/application/actionService.ts';
+import type { LogicalService } from '@server/modules/logical/application/logicalService.ts';
 import type { IHistoryStore } from '@core/application/historyStore.ts';
 import type { AutomationEngine } from '@server/modules/automations/application/automationEngine.ts';
 import type { ScriptRuntime } from '@core/application/scriptRuntime.ts';
@@ -43,6 +44,13 @@ import type { TModuleCatalog } from '@server/modules/modules/application/moduleC
 const defaultPort = 3005;
 const defaultHost = '127.0.0.1';
 
+const isInvalidJsonError = (error: unknown): boolean => {
+  if (typeof error !== 'object' || error === null) return false;
+  const candidate = error as { status?: unknown; type?: unknown };
+  if (candidate.status !== 400) return false;
+  return candidate.type === 'entity.parse.failed' || error instanceof SyntaxError;
+};
+
 interface ISettingsStore {
   get<T>(key: string, defaultValue?: T): T | undefined;
   set(key: string, value: unknown): void;
@@ -63,6 +71,7 @@ interface ServerOptions {
   core?: Core;
   objects?: ObjectRegistry;
   actions?: ActionService;
+  logical?: LogicalService;
   history?: IHistoryStore;
   automation?: AutomationEngine;
   scripts?: ScriptRuntime;
@@ -91,6 +100,7 @@ export const server = ({
   core,
   objects,
   actions,
+  logical,
   history,
   automation,
   scripts,
@@ -262,6 +272,7 @@ export const server = ({
       core,
       objects,
       actions,
+      logical,
       history,
       automation,
       scripts,
@@ -280,7 +291,7 @@ export const server = ({
     // Voice MCP has its own Bearer token (or requires an explicit
     // VUESP_VOICE_ALLOW_OPEN=1) and is called by the GigaEdge gateway, not by
     // a browser session.
-    if (objects && actions) app.use('/api/v1/voice', createVoiceRouter({ objects, actions, storeModel }));
+    if (objects && actions) app.use('/api/v1/voice', createVoiceRouter({ objects, actions, storeModel, ...(logical ? { logical } : {}) }));
     if (auth) {
       // One guard chain for every authenticated surface: Origin check, session
       // (cookie or Bearer), then the password-change gate.
@@ -334,6 +345,10 @@ export const server = ({
     app.use((error: unknown, request: Request, response: Response, next: NextFunction) => {
       if (response.headersSent) {
         next(error);
+        return;
+      }
+      if (isInvalidJsonError(error)) {
+        response.status(400).json({ error: 'Invalid JSON' });
         return;
       }
 

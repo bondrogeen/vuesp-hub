@@ -16,7 +16,7 @@ export interface IAccessRepository {
 }
 
 const ROLES: TUserRole[] = ['admin', 'user', 'viewer'];
-const ACCESS_FILE_VERSION = 2;
+const ACCESS_FILE_VERSION = 3;
 
 const writeJson = (filePath: string, value: unknown): void => {
   mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
@@ -52,10 +52,13 @@ export const createJsonAccessRepository = ({ dataDirectory }: { dataDirectory: s
         : undefined;
       current = normalize(parsed);
       // Users with `pages: null` inherit role defaults. A hub upgraded from
-      // an older release had no `voice` page yet, so add it once to the
-      // stored user defaults; later explicit removals stay removed.
+      // an older release had no `voice` or `logical` page yet, so add the new
+      // pages once to the stored user defaults; later explicit removals stay removed.
       if (version !== ACCESS_FILE_VERSION && !current.user.includes('voice')) {
         current.user = [...current.user, 'voice'];
+      }
+      if (version !== ACCESS_FILE_VERSION && !current.user.includes('logical')) {
+        current.user = [...current.user, 'logical'];
       }
       migrate = version !== ACCESS_FILE_VERSION;
     } catch {

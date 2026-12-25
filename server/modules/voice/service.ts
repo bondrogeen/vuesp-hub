@@ -1,22 +1,26 @@
 import type { ObjectRegistry } from '@core/application/objectRegistry.ts';
 import type { TStoreModelFactory } from '@shared/stores/types.ts';
+import type { LogicalService } from '@server/modules/logical/application/logicalService.ts';
+import type { ILogicalDeviceView, ILogicalRawTarget } from '@server/modules/logical/domain/types.ts';
 
-import { mapSnapshotToEntities, type IHaEntity } from './mapping.ts';
+import { mapLogicalDevicesToEntities, mapSnapshotToEntities, type IHaEntity } from './mapping.ts';
 
 export interface IVoiceCatalogOptions {
   objects: ObjectRegistry;
   storeModel: TStoreModelFactory;
+  logical?: LogicalService;
 }
 
 /**
  * Builds the live Home Assistant-style catalog from the hub object registry,
  * room assignments and the current values of every entity.
  */
-export const createVoiceCatalog = ({ objects, storeModel }: IVoiceCatalogOptions) => async (): Promise<IHaEntity[]> => {
-  const snapshot = objects.snapshotView();
-  const [areas, assignments] = await Promise.all([
+export const createVoiceCatalog = ({ objects, storeModel, logical }: IVoiceCatalogOptions) => async (): Promise<IHaEntity[]> => {
+  const [areas, assignments, logicalDevices, consumedTargets] = await Promise.all([
     storeModel('areas').getAll(),
     storeModel('areaAssignments').getAll(),
+    logical ? logical.listForVoice() : Promise.resolve<ILogicalDeviceView[]>([]),
+    logical ? logical.consumedRawTargets() : Promise.resolve<ILogicalRawTarget[]>([]),
   ]);
 
   const areaNames = new Map<number, string>();
@@ -40,5 +44,28 @@ export const createVoiceCatalog = ({ objects, storeModel }: IVoiceCatalogOptions
     if (name) areaByDevice[assignment.targetId] = name;
   }
 
-  return mapSnapshotToEntities(snapshot, areaByDevice);
+  const consumed = new Set(consumedTargets.map(target => `${target.deviceId}\u0000${target.entityKey}`));
+  const snapshot = objects.snapshotView();
+  const rawSnapshot = logical || consumed.size
+    ? {
+        devices: snapshot.devices
+          .filter(device => !logical || !(
+            !device.online
+            && (
+              device.source === 'vuesp'
+              || device.entities.some(entity => /^device\.output\.\d+$/.test(entity.key))
+            )
+          ))
+          .map(device => ({
+            ...device,
+            entities: consumed.size
+              ? device.entities.filter(entity => !consumed.has(`${device.deviceId}\u0000${entity.key}`))
+              : device.entities,
+          })),
+      }
+    : snapshot;
+  return [
+    ...mapLogicalDevicesToEntities(logicalDevices),
+    ...mapSnapshotToEntities(rawSnapshot, areaByDevice),
+  ];
 };

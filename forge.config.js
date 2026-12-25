@@ -16,6 +16,13 @@ module.exports = {
     ignore: packagerIgnore,
   },
   rebuildConfig: {},
+  hooks: {
+    postMake: async (_forgeConfig, makeResults) => {
+      const { patchDebResults } = await import('./scripts/patch-deb.mjs');
+      await patchDebResults(makeResults);
+      return makeResults;
+    },
+  },
   makers: [
     {
       name: '@electron-forge/maker-squirrel',
@@ -39,6 +46,8 @@ module.exports = {
           },
           maintainer: 'Roman Bondarev <bondrogeen@gmail.com>',
           homepage: 'https://vuesp.ru',
+          productDescription:
+            'Runs in the background in the system tray and is configured in the web interface.\n\nSupports Vuesp devices, Modbus, automations and scripts without cloud or account.',
           categories: ['Utility', 'Network'],
           bin: 'vuesp-hub',
           scripts: {

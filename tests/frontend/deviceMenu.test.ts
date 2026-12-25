@@ -5,7 +5,7 @@ import { createDeviceMenu } from '@/utils/deviceMenu.ts';
 
 const t = (key: string) => key;
 
-test('builds static menu groups with devices list and objects only', () => {
+test('builds static menu groups with devices list, objects and logical', () => {
   const menu = createDeviceMenu(t);
 
   assert.deepEqual(menu.map(group => group.key), ['devices', 'services']);
@@ -13,8 +13,8 @@ test('builds static menu groups with devices list and objects only', () => {
 
   const devices = menu.find(group => group.key === 'devices')!;
   assert.equal(devices.title, 'common.menuGroups.devices');
-  assert.deepEqual(devices.items.map(item => item.path), ['/device/list/', '/device/objects/']);
-  assert.deepEqual(devices.items.map(item => item.name), ['common.vuespDevices', 'objects.title']);
+  assert.deepEqual(devices.items.map(item => item.path), ['/device/list/', '/device/objects/', '/logical/']);
+  assert.deepEqual(devices.items.map(item => item.name), ['common.vuespDevices', 'objects.title', 'logical.title']);
   assert.equal(devices.items.every(item => item.children === undefined), true);
 
   assert.deepEqual(

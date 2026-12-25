@@ -1,6 +1,7 @@
 import { DeviceRuntime } from '@core/application/deviceRuntime.ts';
 import { ObjectRegistry } from '@core/application/objectRegistry.ts';
 import { ActionService } from '@core/application/actionService.ts';
+import { LogicalService } from '@server/modules/logical/application/logicalService.ts';
 import { STATE_SCHEMA_VERSION, type IStateStore } from '@core/application/stateStore.ts';
 import type { IConfigStore } from '@core/application/configStore.ts';
 import type { IHistoryStore } from '@core/application/historyStore.ts';
@@ -81,6 +82,7 @@ export interface IHub {
   objects: ObjectRegistry;
   adapters: AdapterManager;
   actions: ActionService;
+  logical: LogicalService;
   watchdog: Watchdog;
   stateStore?: IStateStore;
   configStore?: IConfigStore;
@@ -175,6 +177,8 @@ export const createHub = ({
   adapters.register(phoneAdapter);
   const actions = new ActionService({ registry: objects, target: new CompositeActionTarget(new VuespActionTarget(runtime), adapters) });
   core.registerService('actions', actions);
+  const logical = new LogicalService({ objects, actions, storeModel: effectiveStoreModel });
+  core.registerService('logical', logical);
   const historyPath = dataDirectory ? path.join(dataDirectory, 'history.sqlite') : undefined;
   const historyStore = storage && historyPath
     ? openWithRecovery(historyPath, () => storage.createHistory(), recovery('history'))
@@ -365,6 +369,7 @@ export const createHub = ({
     core,
     objects,
     actions,
+    logical,
     ...(historyStore ? { history: historyStore } : {}),
     automation,
     ...(scripts ? { scripts } : {}),
@@ -446,5 +451,5 @@ export const createHub = ({
     if (errors.length) throw new AggregateError(errors, 'One or more hub services failed to shut down');
   };
 
-  return { runtime, core, objects, adapters, actions, watchdog, ...(stateStore ? { stateStore } : {}), ...(configStore ? { configStore } : {}), ...(historyStore ? { historyStore } : {}), automation, ...(scripts ? { scripts } : {}), ...(backup ? { backup } : {}), ...(audit ? { audit } : {}), ...(update ? { update } : {}), cloud, moduleHost, moduleCatalog, start, stop };
+  return { runtime, core, objects, adapters, actions, logical, watchdog, ...(stateStore ? { stateStore } : {}), ...(configStore ? { configStore } : {}), ...(historyStore ? { historyStore } : {}), automation, ...(scripts ? { scripts } : {}), ...(backup ? { backup } : {}), ...(audit ? { audit } : {}), ...(update ? { update } : {}), cloud, moduleHost, moduleCatalog, start, stop };
 };

@@ -52,6 +52,18 @@ const withGatewayUrl = async <T>(url: string, run: () => Promise<T>): Promise<T>
   }
 };
 
+const withVoiceToken = async <T>(token: string | undefined, run: () => Promise<T>): Promise<T> => {
+  const previous = process.env.VUESP_VOICE_TOKEN;
+  if (token === undefined) delete process.env.VUESP_VOICE_TOKEN;
+  else process.env.VUESP_VOICE_TOKEN = token;
+  try {
+    return await run();
+  } finally {
+    if (previous === undefined) delete process.env.VUESP_VOICE_TOKEN;
+    else process.env.VUESP_VOICE_TOKEN = previous;
+  }
+};
+
 const startGateway = async () => {
   const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await new Promise<void>((resolve, reject) => {
@@ -104,12 +116,30 @@ const freePort = (): Promise<number> => new Promise((resolve, reject) => {
   });
 });
 
+const expectEcho = async (url: string, headers?: Record<string, string>): Promise<void> => {
+  const client = new WebSocket(url, headers === undefined ? {} : { headers });
+  client.on('error', () => {});
+  try {
+    await waitForEvent(client, 'open', 'client open');
+    const echoed = timeout(new Promise<string>((resolve, reject) => {
+      client.once('message', (data, isBinary) => {
+        if (isBinary) reject(new Error('Unexpected binary frame'));
+        else resolve(toBuffer(data).toString('utf8'));
+      });
+    }), 'echoed frame');
+    client.send('ping');
+    assert.equal(await echoed, 'ping');
+  } finally {
+    client.terminate();
+  }
+};
+
 const expectRejected = (
   url: string,
-  cookie?: string,
+  headers?: Record<string, string>,
 ): Promise<number> => timeout(new Promise<number>((resolve, reject) => {
   let settled = false;
-  const client = new WebSocket(url, cookie === undefined ? {} : { headers: { cookie } });
+  const client = new WebSocket(url, headers === undefined ? {} : { headers });
   client.on('unexpected-response', (_request, response) => {
     if (settled) return;
     settled = true;
@@ -310,9 +340,9 @@ test('requires a valid session cookie when auth is configured and closes upstrea
       const proxy = await startProxy({ auth: fakeAuth });
       try {
         assert.equal(await expectRejected(proxy.url), 401);
-        assert.equal(await expectRejected(proxy.url, 'vuesp_session=bad-token'), 401);
-        assert.equal(await expectRejected(proxy.url, 'other=1'), 401);
-        assert.equal(await expectRejected(proxy.url, 'vuesp_session=password-change'), 401);
+        assert.equal(await expectRejected(proxy.url, { cookie: 'vuesp_session=bad-token' }), 401);
+        assert.equal(await expectRejected(proxy.url, { cookie: 'other=1' }), 401);
+        assert.equal(await expectRejected(proxy.url, { cookie: 'vuesp_session=password-change' }), 401);
         assert.equal(upstreamSockets.length, 0);
 
         const client = new WebSocket(proxy.url, {
@@ -335,6 +365,45 @@ test('requires a valid session cookie when auth is configured and closes upstrea
         } finally {
           client.terminate();
         }
+      } finally {
+        for (const socket of upstreamSockets) socket.terminate();
+        await proxy.close();
+      }
+    });
+  } finally {
+    await gateway.close();
+  }
+});
+
+test('accepts Bearer auth for devices with VUESP_VOICE_TOKEN or a session token', async () => {
+  const gateway = await startGateway();
+  try {
+    await withGatewayUrl(gateway.url, async () => {
+      const upstreamSockets: WebSocket[] = [];
+      gateway.wss.on('connection', socket => {
+        upstreamSockets.push(socket);
+        socket.on('message', (data, isBinary) => socket.send(data, { binary: isBinary }));
+      });
+
+      const proxy = await startProxy({ auth: fakeAuth });
+      try {
+        await withVoiceToken('device-secret', async () => {
+          await expectEcho(proxy.url, { authorization: 'Bearer device-secret' });
+          await expectEcho(proxy.url, { authorization: 'Bearer valid-token' });
+          assert.equal(await expectRejected(proxy.url, { authorization: 'Bearer device-secreX' }), 401);
+          assert.equal(await expectRejected(proxy.url, { authorization: 'Bearer ' }), 401);
+          assert.equal(await expectRejected(proxy.url, { authorization: 'Bearer' }), 401);
+          assert.equal(await expectRejected(proxy.url, { authorization: 'Basic device-secret' }), 401);
+        });
+
+        await withVoiceToken(undefined, async () => {
+          await expectEcho(proxy.url, { authorization: 'Bearer valid-token' });
+          assert.equal(await expectRejected(proxy.url, { authorization: 'Bearer bad-token' }), 401);
+          assert.equal(await expectRejected(proxy.url, { authorization: 'Bearer password-change' }), 401);
+          assert.equal(await expectRejected(proxy.url, { authorization: 'Bearer ' }), 401);
+        });
+
+        assert.ok(upstreamSockets.length >= 3);
       } finally {
         for (const socket of upstreamSockets) socket.terminate();
         await proxy.close();

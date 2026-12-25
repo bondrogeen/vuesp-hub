@@ -65,6 +65,9 @@ export const apiFetch = async <T>(path: string, init?: RequestInit): Promise<T> 
     }
     throw new Error(message || translate('errors.requestFailed', { status: response.status }));
   }
+  if (response.status === 204 || response.status === 205) {
+    return undefined as T;
+  }
   return (await response.json()) as T;
 };
 
