@@ -1,8 +1,8 @@
 # Релизы desktop-приложения
 
 Документ описывает сборку и публикацию desktop-пакетов `vuesp-hub`
-(Linux deb, Windows Squirrel installer, macOS universal zip), подписанные
-манифесты обновлений и APT-репозиторий.
+(Linux deb, Windows Squirrel installer, macOS universal zip) и подписанные
+манифесты обновлений.
 
 ## Как запустить релиз
 
@@ -28,28 +28,23 @@
    - `windows` — Squirrel Setup `.exe` + `manifest-win32-x64.json`;
    - `macos` — universal `.zip` + `manifest-darwin-x64.json` и
      `manifest-darwin-arm64.json` (оба указывают на один universal-архив);
-   - `release` — GitHub Release для тега со всеми артефактами и манифестами;
-   - `apt` — обновляет APT-репозиторий в ветке `gh-pages` (только для тегов).
+   - `release` — GitHub Release для тега со всеми артефактами и манифестами.
 
 `workflow_dispatch` собирает те же артефакты и создаёт **черновик** релиза.
 Необязательный вход `tag` задаёт тег релиза (`vX.Y.Z` или `X.Y.Z`); если он не
-задан, используется тег `v<version из package.json>`. Публикация APT при ручном
-запуске не выполняется.
-
-Ручной запуск workflow требует настроенного GitHub Pages: источник —
-ветка `gh-pages`, каталог `/ (root)`. Публичный адрес APT:
-`https://bondrogeen.github.io/vuesp-hub/apt` (позже можно подключить custom
-domain и обновить URL в манифестах/инструкции).
+задан, используется тег `v<version из package.json>`.
 
 ## Секреты GitHub
 
 - `UPDATE_SIGNING_KEY` — **обязательный**. Приватный Ed25519-ключ в PEM
   (содержимое файла) или путь к файлу. Если секрет не задан, jobs сборки
   падают с явной ошибкой.
-- `APT_GPG_PRIVATE_KEY` / `APT_GPG_KEY_ID` — опционально для подписи APT
-  (`Release.gpg` + `InRelease`). Без них репозиторий остаётся неподписанным и
-  используется с `[trusted=yes]`.
-- `APT_GPG_PASSPHRASE` — опционально, passphrase для GPG-ключа APT.
+
+APT-репозиторий отложен до собственного хостинга (например,
+`releases.vuesp.ru`): `.deb` весит ~122 МБ, а GitHub Pages не может хранить
+файлы больше 100 МБ, поэтому публикация пула в ветку `gh-pages` невозможна.
+Секреты `APT_GPG_PRIVATE_KEY`, `APT_GPG_KEY_ID` и `APT_GPG_PASSPHRASE`
+понадобятся, когда репозиторий будет выложен на собственном хостинге.
 
 ## Ключи и публичный ключ
 
@@ -106,7 +101,13 @@ https://github.com/bondrogeen/vuesp-hub/releases/latest/download/manifest-<platf
 (`VUESP_UPDATE_MANIFEST_URL`, `VUESP_UPDATE_PUBLIC_KEY`) → `settings.json`
 (`update.manifestUrl`, `update.publicKey`) → встроенные значения.
 
-## APT-репозиторий
+## APT-репозиторий (отложено)
+
+Публикация APT-репозитория в GitHub Pages отключена: `.deb` весит ~122 МБ и
+превышает лимит GitHub в 100 МБ на файл. Репозиторий отложен до собственного
+хостинга (например, `releases.vuesp.ru`).
+
+Скрипт сборки репозитория сохранён для будущего self-hosted хостинга:
 
 ```bash
 node scripts/release/build-apt-repo.mjs \
@@ -119,29 +120,25 @@ node scripts/release/build-apt-repo.mjs \
 `dists/stable/Release`. Существующие `.deb` в пуле сохраняются при
 пересборке. Метаданные читаются через `dpkg-deb -f`.
 
-Подключение на Linux (пока репозиторий не подписан GPG):
+Установка `.deb` вручную:
 
 ```bash
-echo "deb [trusted=yes] https://bondrogeen.github.io/vuesp-hub/apt stable main" | sudo tee /etc/apt/sources.list.d/vuesp-hub.list
-sudo apt update
-sudo apt install vuesp-hub
+sudo apt install ./vuesp-hub_2.0.1_amd64.deb
 ```
-
-При наличии `APT_GPG_PRIVATE_KEY`/`APT_GPG_KEY_ID` workflow подписывает
-`Release` → `Release.gpg` и `InRelease`; после этого `[trusted=yes]` можно
-убрать, а ключ публиковать отдельно.
 
 ## Как обновляются desktop-сборки
 
-- **Linux**: `.deb` из APT-репозитория (или скачивание с GitHub Release).
-  Desktop-процесс не выполняет self-update; проверка манифеста показывает
-  доступную версию и ссылку на скачивание.
+- **Linux**: манифест из GitHub Release + кнопка «Обновить» в приложении
+  (скачивание и установка `.deb` через `pkexec apt install`) либо вручную:
+  `sudo apt install ./vuesp-hub_<version>_amd64.deb` после скачивания с
+  GitHub Release.
 - **Windows**: Squirrel installer пока ставится вручную; автообновление
   Squirrel можно включить позже, после настройки подписи кода.
 - **macOS**: universal `.zip` скачивается и устанавливается вручную до
   появления подписи/нотаризации.
 
 Ограничения: Windows/macOS jobs проверяются только в CI; установщики пока не
-подписаны кодом; APT-репозиторий неподписан, пока не заданы GPG-секреты;
-universal macOS-сборка может потребовать замены на отдельные `x64`/`arm64`
-сборки, если объединение нативных модулей окажется несовместимым.
+подписаны кодом; APT-репозиторий отложен до собственного хостинга из-за лимита
+GitHub в 100 МБ на файл; universal macOS-сборка может потребовать замены на
+отдельные `x64`/`arm64` сборки, если объединение нативных модулей окажется
+несовместимым.
