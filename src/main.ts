@@ -1,105 +1,54 @@
-import { app, BrowserWindow, dialog, session, shell } from 'electron';
+import { app } from 'electron';
 import Store from 'electron-store';
 import started from 'electron-squirrel-startup';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { createHub } from '@server/app/host.ts';
 import { createAuthService } from '@server/modules/auth/application/authService.ts';
 import { createJsonAccessRepository } from '@server/modules/access/infrastructure/jsonAccessRepository.ts';
 import { closeDeviceModel, getDeviceModel, secretProvider } from './adapters/deviceModel.ts';
 import storeModel from './adapters/storeModel.ts';
-import { errorMessage } from '@root/shared/errors.ts';
+import { setAutoStart } from './autostart.ts';
+import { HubEngine } from './engine.ts';
+import { createTray, type ITrayController } from './tray.ts';
+
+interface IDesktopSettings {
+  tray?: {
+    autostartInitialized?: boolean;
+  };
+  update?: {
+    manifestUrl?: string;
+    publicKey?: string;
+  };
+}
+
+const DEFAULT_HOST = '127.0.0.1';
+const DEFAULT_PORT = 3005;
+const SHUTDOWN_TIMEOUT_MS = 5000;
 
 const appPath = app.getAppPath();
 const buildDirectory = path.join(app.isPackaged ? `${appPath}.unpacked` : appPath, '.vite', 'build');
 const scriptRunnerPath = path.join(buildDirectory, 'script-runner.cjs');
-
 const dataDirectory = app.getPath('userData');
+const webDirectory = app.isPackaged ? path.join(process.resourcesPath, 'web') : path.join(appPath, 'dist', 'web');
 const cloudUrl = process.env.VUESP_CLOUD_URL?.trim();
 const cloudToken = process.env.VUESP_CLOUD_TOKEN?.trim();
+const host = process.env.VUESP_HOST?.trim() || DEFAULT_HOST;
 
-let mainWindow: BrowserWindow | undefined;
-let startupPromise: Promise<void> | undefined;
-let shutdownPromise: Promise<void> | undefined;
-let allowQuit = false;
-let isQuitting = false;
-
-const isSafeExternalUrl = (value: string): boolean => {
-  try {
-    return new URL(value).protocol === 'https:';
-  } catch {
-    return false;
-  }
+const parsePort = (value: string | undefined): number => {
+  if (!value) return DEFAULT_PORT;
+  const port = Number(value);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : DEFAULT_PORT;
 };
+const port = parsePort(process.env.VUESP_PORT?.trim());
 
-const isAllowedNavigation = (value: string): boolean => {
-  try {
-    if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
-      return new URL(value).origin === new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL).origin;
-    }
-
-    const target = new URL(value);
-    if (target.protocol !== 'file:') return false;
-
-    const rendererRoot = path.join(appPath, '.vite', 'renderer');
-    return fileURLToPath(target).startsWith(rendererRoot);
-  } catch {
-    return false;
+const createHubInstance = () => {
+  if (!existsSync(path.join(webDirectory, 'index.html'))) {
+    throw new Error('web UI не собран: выполните npm run build:hub');
   }
-};
-
-const registerSecurityHandlers = (): void => {
-  session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
-    callback(false);
-  });
-
-  app.on('web-contents-created', (_event, contents) => {
-    contents.setWindowOpenHandler(({ url }) => {
-      if (isSafeExternalUrl(url)) void shell.openExternal(url);
-      return { action: 'deny' };
-    });
-
-    contents.on('will-navigate', (event, navigationUrl) => {
-      if (!isAllowedNavigation(navigationUrl)) event.preventDefault();
-    });
-  });
-};
-
-const createWindow = (): void => {
-  const window = new BrowserWindow({
-    width: 1280,
-    height: 800,
-    icon: path.join(appPath, 'favicon.ico'),
-    webPreferences: {
-      preload: path.join(appPath, '.vite', 'build', 'preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      webSecurity: true,
-    },
-  });
-
-  mainWindow = window;
-  window.menuBarVisible = false;
-  window.on('closed', () => {
-    if (mainWindow === window) mainWindow = undefined;
-  });
-
-  if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
-    void window.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
-  } else {
-    void window.loadFile(path.join(appPath, '.vite', 'renderer', MAIN_WINDOW_VITE_NAME, 'index.html'));
-  }
-
-  if (!app.isPackaged) {
-    window.webContents.openDevTools();
-  }
-};
-
-const start = (): void => {
-  const hub = createHub({
-    staticDirectory: path.join(appPath, 'public'),
+  return createHub({
+    staticDirectory: webDirectory,
     getDeviceModel,
     closeDeviceModel,
     storeModel,
@@ -112,68 +61,126 @@ const start = (): void => {
     moduleRunnerPath: path.join(buildDirectory, 'module-runner.cjs'),
     modulesDirectory: path.join(dataDirectory, 'modules'),
     modulesCatalogUrl: process.env.VUESP_MODULES_CATALOG?.trim() || 'https://modules.vuesp.ru/catalog.json',
+    onDesktopUpdateInstalled: () => {
+      app.relaunch();
+      app.quit();
+    },
     telemetry: cloudUrl && cloudToken
       ? { url: cloudUrl, token: cloudToken, hubName: process.env.VUESP_CLOUD_HUB_NAME?.trim() || undefined, dataDirectory }
       : undefined,
-    host: process.env.VUESP_HOST || undefined,
-    port: process.env.VUESP_PORT ? Number(process.env.VUESP_PORT) : undefined,
+    host,
+    port,
   });
+};
 
-  startupPromise = app.whenReady().then(async () => {
-    registerSecurityHandlers();
-    await hub.start();
-    if (isQuitting) return;
+const engine = new HubEngine({
+  createHub: createHubInstance,
+  host,
+  port,
+  stopTimeoutMs: SHUTDOWN_TIMEOUT_MS,
+});
 
-    createWindow();
+let trayController: ITrayController | undefined;
+let allowQuit = false;
+let quitting = false;
+let shutdownPromise: Promise<void> | undefined;
+let signalCount = 0;
 
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
-        createWindow();
-      }
-    });
-  });
-
-  void startupPromise.catch(error => {
-    console.error('Application startup failed:', error);
-    if (!isQuitting) {
-      dialog.showErrorBox('Vuesp could not start', errorMessage(error));
+const configureDesktopUpdateEnvironment = (): void => {
+  process.env.VUESP_VERSION ||= app.getVersion();
+  process.env.VUESP_DESKTOP = '1';
+  process.env.VUESP_RELEASE_ROOT ||= path.join(dataDirectory, 'releases');
+  // Desktop packages are updated by the OS package manager, never by self-update.
+  delete process.env.VUESP_ALLOW_SELF_UPDATE;
+  try {
+    const settings = new Store<IDesktopSettings>({ name: 'settings' });
+    const updateSettings = settings.get('update');
+    const manifestUrl = typeof updateSettings?.manifestUrl === 'string' ? updateSettings.manifestUrl.trim() : '';
+    const publicKey = typeof updateSettings?.publicKey === 'string' ? updateSettings.publicKey.trim() : '';
+    if (!process.env.VUESP_UPDATE_MANIFEST_URL?.trim() && manifestUrl) {
+      process.env.VUESP_UPDATE_MANIFEST_URL = manifestUrl;
     }
-    app.quit();
-  });
-
-  app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') {
-      app.quit();
+    if (!process.env.VUESP_UPDATE_PUBLIC_KEY?.trim() && publicKey) {
+      process.env.VUESP_UPDATE_PUBLIC_KEY = publicKey;
     }
-  });
+  } catch (error) {
+    console.error('Failed to read update settings:', error);
+  }
+  if (!process.env.VUESP_UPDATE_MANIFEST_URL?.trim()) {
+    const manifestTemplate = __VUESP_UPDATE_MANIFEST_TEMPLATE__.trim();
+    if (manifestTemplate) {
+      const platform = process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux';
+      const arch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'x64' : process.arch;
+      process.env.VUESP_UPDATE_MANIFEST_URL = manifestTemplate
+        .replaceAll('__PLATFORM__', platform)
+        .replaceAll('__ARCH__', arch);
+    }
+  }
+  if (!process.env.VUESP_UPDATE_PUBLIC_KEY?.trim()) {
+    const embeddedPublicKey = __VUESP_UPDATE_PUBLIC_KEY__.trim();
+    if (embeddedPublicKey) process.env.VUESP_UPDATE_PUBLIC_KEY = embeddedPublicKey;
+  }
+};
 
-  app.on('before-quit', event => {
-    if (allowQuit) return;
-    event.preventDefault();
-    isQuitting = true;
+const ensureAutoStartInitialized = (): void => {
+  try {
+    const settings = new Store<IDesktopSettings>({ name: 'settings' });
+    const traySettings = settings.get('tray') ?? {};
+    if (traySettings.autostartInitialized) return;
+    setAutoStart(true);
+    settings.set('tray', { ...traySettings, autostartInitialized: true });
+  } catch (error) {
+    console.error('Failed to initialize autostart:', error);
+  }
+};
 
-    shutdownPromise ??= (async () => {
-      if (startupPromise) await startupPromise.catch(() => undefined);
-      await Promise.race([
-        hub.stop(),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('IHub shutdown timed out')), 5000)),
-      ]);
-    })();
-
-    void shutdownPromise.then(
+const stopEngineWithTimeout = (): Promise<void> =>
+  new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('IHub shutdown timed out')), SHUTDOWN_TIMEOUT_MS);
+    engine.stop().then(
       () => {
-        allowQuit = true;
-        app.quit();
+        clearTimeout(timer);
+        resolve();
       },
       error => {
-        // Never trap the user in an unclosable window: force exit even if a
-        // device socket or worker did not shut down cleanly.
-        console.error('Application shutdown failed:', error);
-        allowQuit = true;
-        app.exit(0);
+        clearTimeout(timer);
+        reject(error);
       },
     );
   });
+
+const shutdown = (): Promise<void> => {
+  quitting = true;
+  shutdownPromise ??= stopEngineWithTimeout();
+  return shutdownPromise;
+};
+
+const quitWithShutdown = (): void => {
+  if (allowQuit) return;
+  void shutdown().then(
+    () => {
+      allowQuit = true;
+      app.quit();
+    },
+    error => {
+      // Never trap the user in an unclosable process: force exit even if a
+      // device socket or worker did not shut down cleanly.
+      console.error('Application shutdown failed:', error);
+      allowQuit = true;
+      app.exit(0);
+    },
+  );
+};
+
+const handleSignal = (signal: NodeJS.Signals): void => {
+  signalCount += 1;
+  if (signalCount > 1 || allowQuit) {
+    console.error(`Received ${signal} again, forcing exit`);
+    app.exit(1);
+    return;
+  }
+  console.log(`Received ${signal}, shutting down...`);
+  quitWithShutdown();
 };
 
 if (started) {
@@ -181,11 +188,45 @@ if (started) {
 } else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  if (process.platform === 'win32') app.setAppUserModelId('com.vuesp.hub');
+
   app.on('second-instance', () => {
-    if (!mainWindow) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
+    trayController?.refresh();
   });
 
-  start();
+  app.on('window-all-closed', () => {
+    // Background tray app: closing windows must not stop the hub.
+  });
+
+  app.on('before-quit', event => {
+    if (allowQuit) return;
+    event.preventDefault();
+    if (quitting) return;
+    quitWithShutdown();
+  });
+
+  process.on('SIGINT', () => handleSignal('SIGINT'));
+  process.on('SIGTERM', () => handleSignal('SIGTERM'));
+
+  void app
+    .whenReady()
+    .then(() => {
+      app.dock?.hide();
+      configureDesktopUpdateEnvironment();
+      ensureAutoStartInitialized();
+      trayController = createTray({
+        engine,
+        onQuit: () => {
+          app.quit();
+        },
+      });
+      void engine.start();
+      app.on('activate', () => {
+        trayController?.openWebInterface();
+      });
+    })
+    .catch(error => {
+      console.error('Application startup failed:', error);
+      app.quit();
+    });
 }

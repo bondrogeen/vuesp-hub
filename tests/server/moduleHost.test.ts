@@ -235,7 +235,7 @@ test('module manifest v2 supports kind, requires and scoped permissions', async 
     apiVersion: 2,
     kind: 'integration',
     provides: ['demo:hello'],
-    requires: ['core:>=1.0 <2'],
+    requires: ['core:>=2.0 <3'],
     permissions: ['storage:scoped'],
   }, null, 2));
 

@@ -10,6 +10,9 @@ const packagerIgnore = file => {
 module.exports = {
   packagerConfig: {
     asar: { unpack: '**/{.vite/build/script-runner.cjs,.vite/build/module-runner.cjs,node_modules/ffmpeg-static/**}' },
+    extraResource: ['dist/web', 'resources/tray'],
+    extendInfo: { LSUIElement: true },
+    executableName: 'vuesp-hub',
     ignore: packagerIgnore,
   },
   rebuildConfig: {},
@@ -24,7 +27,25 @@ module.exports = {
     },
     {
       name: '@electron-forge/maker-deb',
-      config: {},
+      config: {
+        options: {
+          icon: {
+            '16x16': 'resources/icons/16x16.png',
+            '32x32': 'resources/icons/32x32.png',
+            '64x64': 'resources/icons/64x64.png',
+            '128x128': 'resources/icons/128x128.png',
+            '256x256': 'resources/icons/256x256.png',
+            '512x512': 'resources/icons/512x512.png',
+          },
+          maintainer: 'Roman Bondarev <bondrogeen@gmail.com>',
+          homepage: 'https://vuesp.ru',
+          categories: ['Utility', 'Network'],
+          bin: 'vuesp-hub',
+          scripts: {
+            prerm: 'resources/linux/prerm',
+          },
+        },
+      },
     },
     {
       name: '@electron-forge/maker-rpm',

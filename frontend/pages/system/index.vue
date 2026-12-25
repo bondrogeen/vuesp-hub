@@ -32,11 +32,14 @@
         </p>
         <div class="mt-4 flex flex-wrap items-center gap-2">
           <VButton color="gray" variant="outline" :loading="isCheckingUpdate" @click="checkUpdate">{{ t('system.checkUpdate') }}</VButton>
-          <VButton color="blue" :disabled="!updateStatus.selfUpdate || !updateCheck?.available" :loading="isUpdating" @click="applyUpdate">{{ t('system.applyUpdate') }}</VButton>
+          <VButton v-if="updateStatus.selfUpdate" color="blue" :disabled="!updateCheck?.available" :loading="isUpdating" @click="applyUpdate">{{ t('system.applyUpdate') }}</VButton>
+          <VButton v-else-if="updateStatus.canInstall" color="blue" :disabled="!updateCheck?.available" :loading="isUpdating" @click="applyUpdate">{{ t('system.installUpdate') }}</VButton>
+          <VButton v-if="updateCheck?.available && !updateStatus.selfUpdate && updateCheck.manifest?.url" :color="updateStatus.canInstall ? 'gray' : 'blue'" :variant="updateStatus.canInstall ? 'outline' : 'solid'" :href="updateCheck.manifest.url" target="_blank" rel="noopener">{{ t('system.downloadUpdate') }}</VButton>
           <VButton color="gray" variant="outline" :disabled="!updateStatus.selfUpdate || updateStatus.releases.length < 2" :loading="isUpdating" @click="rollbackUpdate">{{ t('system.rollback') }}</VButton>
         </div>
         <p v-if="updateMessage" class="mt-4 text-sm text-gray-dark-25 dark:text-gray-main">{{ updateMessage }}</p>
-        <p v-if="!updateStatus.selfUpdate" class="mt-2 text-xs text-gray-dark-25 dark:text-gray-main">{{ t('system.selfUpdateDisabled') }}</p>
+        <p v-if="!updateStatus.selfUpdate && !updateStatus.desktop" class="mt-2 text-xs text-gray-dark-25 dark:text-gray-main">{{ t('system.selfUpdateDisabled') }}</p>
+        <p v-if="updateStatus.desktop && !updateStatus.selfUpdate && !updateStatus.canInstall && updateCheck?.available" class="mt-2 text-xs text-gray-dark-25 dark:text-gray-main">{{ t('system.desktopUpdateHint', { version: updateCheck.manifest?.appVersion ?? '' }) }}</p>
       </template>
     </VCard>
 
@@ -122,6 +125,8 @@ interface IUpdateStatusInfo {
   state: IUpdateStateInfo | null;
   manifestSource?: string;
   selfUpdate: boolean;
+  desktop?: boolean;
+  canInstall?: boolean;
 }
 interface IAdapterHealthInfo { status: string; message?: string; updatedAt?: number }
 interface IAdapterInfo {
@@ -139,7 +144,7 @@ interface IAdapterStatusInfo {
 interface IUpdateCheckInfo {
   available: boolean;
   reason?: string;
-  manifest?: { appVersion: string };
+  manifest?: { appVersion: string; url?: string; notesUrl?: string; sha256?: string };
   verification?: { ok: boolean; error?: string };
 }
 
@@ -217,14 +222,18 @@ const checkUpdate = async () => {
 };
 
 const applyUpdate = async () => {
-  if (!window.confirm(t('system.updateApplyConfirm'))) return;
+  const desktopInstall = !updateStatus.value?.selfUpdate && Boolean(updateStatus.value?.canInstall);
+  if (!window.confirm(t(desktopInstall ? 'system.installUpdateConfirm' : 'system.updateApplyConfirm'))) return;
   isUpdating.value = true;
   updateMessage.value = '';
   try {
     await api.post('/system/update/apply');
-    updateMessage.value = t('system.updateScheduled');
+    updateMessage.value = t(desktopInstall ? 'system.updateInstalledRestarting' : 'system.updateScheduled');
+    if (desktopInstall) {
+      window.setTimeout(() => window.location.reload(), 5000);
+    }
   } catch (error) {
-    updateMessage.value = error instanceof Error ? error.message : t('system.loadError');
+    updateMessage.value = error instanceof Error ? error.message : t(desktopInstall ? 'system.updateInstallError' : 'system.loadError');
   } finally {
     isUpdating.value = false;
   }

@@ -1,5 +1,7 @@
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string | undefined;
 declare const MAIN_WINDOW_VITE_NAME: string;
+declare const __VUESP_UPDATE_MANIFEST_TEMPLATE__: string;
+declare const __VUESP_UPDATE_PUBLIC_KEY__: string;
 
 interface Window {
   YaAuthSuggest: {

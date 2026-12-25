@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -123,6 +123,139 @@ test('downloads the artifact when only a manifest source is present', async () =
   }
 });
 
+test('update API exposes desktop mode flag', async () => {
+  const app = express();
+  app.use('/update', createUpdateRouter(undefined, { selfUpdate: false, desktop: true }));
+  const server = createServer(app);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+
+  try {
+    const status = await (await fetch(`http://127.0.0.1:${address.port}/update`)).json();
+    assert.equal(status.desktop, true);
+    assert.equal(status.selfUpdate, false);
+    assert.equal(status.canInstall, process.platform === 'linux');
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close(error => (error ? reject(error) : resolve())));
+  }
+});
+
+test('desktop update API rejects apply without a manager or available release', async () => {
+  const { root, statePath } = await setup();
+  const manager = new UpdateManager({
+    releaseRoot: root,
+    statePath,
+    currentVersion: '1.0.0',
+    currentDataSchema: 1,
+  });
+  const app = express();
+  app.use('/update', createUpdateRouter(manager, { selfUpdate: false, desktop: true }));
+  app.use('/missing', createUpdateRouter(undefined, { selfUpdate: false, desktop: true }));
+  const server = createServer(app);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const base = `http://127.0.0.1:${address.port}`;
+
+  try {
+    const missing = await fetch(`${base}/missing/apply`, { method: 'POST' });
+    assert.equal(missing.status, 503);
+
+    const apply = await fetch(`${base}/update/apply`, { method: 'POST' });
+    assert.equal(apply.status, 409);
+    const body = await apply.json();
+    assert.equal(body.available, false);
+    assert.match(body.reason, /Manifest source is not configured/);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close(error => (error ? reject(error) : resolve())));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('desktop update API downloads, verifies and installs the package', async () => {
+  const { root, manifest: baseManifest, privateKey, publicKey, statePath } = await setup();
+  const packageBytes = Buffer.from('fake-deb-package');
+  const packageServer = createServer((_request, response) => {
+    response.setHeader('content-type', 'application/octet-stream');
+    response.end(packageBytes);
+  });
+  await new Promise<void>(resolve => packageServer.listen(0, '127.0.0.1', resolve));
+  const packageAddress = packageServer.address();
+  assert.ok(packageAddress && typeof packageAddress === 'object');
+  const manifestPath = path.join(root, 'manifest-desktop.json');
+  const signedManifest = (sha256: string): IReleaseManifest => {
+    const manifest: IReleaseManifest = {
+      ...baseManifest,
+      url: `http://127.0.0.1:${packageAddress.port}/vuesp-hub_${baseManifest.appVersion}_amd64.deb`,
+      sha256,
+    };
+    manifest.signature = sign(null, Buffer.from(canonicalManifest(manifest)), privateKey).toString('base64');
+    return manifest;
+  };
+  await writeFile(manifestPath, JSON.stringify(signedManifest(createHash('sha256').update(packageBytes).digest('hex'))));
+
+  const manager = new UpdateManager({
+    releaseRoot: root,
+    statePath,
+    publicKey,
+    manifestSource: manifestPath,
+    currentVersion: '1.0.0',
+    currentDataSchema: 1,
+  });
+  let installed = false;
+  let invocation: { command: string; args: string[]; timeout: number; content: string } | undefined;
+  const app = express();
+  app.use('/update', createUpdateRouter(manager, {
+    selfUpdate: false,
+    desktop: true,
+    onInstalled: () => {
+      installed = true;
+    },
+    runCommand: async (command, args, options) => {
+      const debPath = args[args.length - 1] ?? '';
+      invocation = { command, args, timeout: options.timeout, content: await readFile(debPath, 'utf8') };
+      return { stdout: 'ok', stderr: '' };
+    },
+  }));
+  const server = createServer(app);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const base = `http://127.0.0.1:${address.port}/update`;
+
+  try {
+    const response = await fetch(`${base}/apply`, { method: 'POST', headers: { 'content-type': 'application/json' } });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { status: 'installed', version: baseManifest.appVersion, restartRequired: true });
+    assert.equal(invocation?.command, 'pkexec');
+    assert.equal(invocation?.args[0], 'apt-get');
+    assert.deepEqual(invocation?.args.slice(1, 4), ['install', '-y', '--allow-downgrades']);
+    assert.ok(invocation?.args[4]?.endsWith(`vuesp-hub_${baseManifest.appVersion}_amd64.deb`));
+    assert.ok((invocation?.timeout ?? 0) >= 60_000);
+    assert.equal(invocation?.content, packageBytes.toString());
+    assert.equal(existsSync(invocation?.args[4] ?? ''), false);
+    await new Promise(resolve => setTimeout(resolve, 350));
+    assert.equal(installed, true);
+
+    // A checksum mismatch fails before invoking pkexec.
+    await writeFile(manifestPath, JSON.stringify(signedManifest('0'.repeat(64))));
+    invocation = undefined;
+    installed = false;
+    const mismatch = await fetch(`${base}/apply`, { method: 'POST', headers: { 'content-type': 'application/json' } });
+    assert.equal(mismatch.status, 409);
+    const mismatchBody = await mismatch.json();
+    assert.equal(mismatchBody.code, 'DESKTOP_INSTALL_FAILED');
+    assert.match(mismatchBody.error, /SHA-256 mismatch/);
+    assert.equal(invocation, undefined);
+    assert.equal(installed, false);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close(error => (error ? reject(error) : resolve())));
+    await new Promise<void>((resolve, reject) => packageServer.close(error => (error ? reject(error) : resolve())));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('disabled update manager and API guards', async () => {
   const { root, publicKey, statePath } = await setup();
   const manager = new UpdateManager({
@@ -144,6 +277,8 @@ test('disabled update manager and API guards', async () => {
     const status = await (await fetch(base)).json();
     assert.equal(status.enabled, false);
     assert.equal(status.selfUpdate, false);
+    assert.equal(status.desktop, false);
+    assert.equal(status.canInstall, false);
 
     const apply = await fetch(`${base}/apply`, { method: 'POST', headers: { 'content-type': 'application/json' } });
     assert.equal(apply.status, 409);

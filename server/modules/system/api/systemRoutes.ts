@@ -14,14 +14,28 @@ import type { TCoreLogLevel } from '@core/kernel/types.ts';
 
 const LOG_LEVELS = new Set<TCoreLogLevel>(['debug', 'info', 'warn', 'error']);
 
+export interface ISystemRouterOptions {
+  onDesktopUpdateInstalled?: () => void;
+}
+
 /**
  * Read-only system endpoints. They are mounted under the authenticated
  * /api/v1 router; the public liveness probe is /healthz.
  */
-export const createSystemRouter = (core: Core, backup?: BackupService, audit?: AuditLog, update?: UpdateManager) => {
+export const createSystemRouter = (
+  core: Core,
+  backup?: BackupService,
+  audit?: AuditLog,
+  update?: UpdateManager,
+  options: ISystemRouterOptions = {},
+) => {
   const router = express.Router();
 
-  router.use('/update', createUpdateRouter(update, { selfUpdate: process.env.VUESP_ALLOW_SELF_UPDATE === '1' }));
+  router.use('/update', createUpdateRouter(update, {
+    selfUpdate: process.env.VUESP_ALLOW_SELF_UPDATE === '1',
+    desktop: process.env.VUESP_DESKTOP === '1',
+    ...(options.onDesktopUpdateInstalled ? { onInstalled: options.onDesktopUpdateInstalled } : {}),
+  }));
 
   router.get('/health', (_request, response) => {
     response.json(core.getHealth());

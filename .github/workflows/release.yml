@@ -1,0 +1,448 @@
+name: Release Desktop
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (vX.Y.Z or X.Y.Z); defaults to package.json version'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Test and build
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: './package-lock.json'
+
+      - name: Resolve release version
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${INPUT_TAG:-}" ]; then
+            if [[ "${INPUT_TAG}" =~ ^[vV] ]]; then
+              TAG="${INPUT_TAG}"
+            else
+              TAG="v${INPUT_TAG}"
+            fi
+          else
+            TAG="v$(node -p "require('./package.json').version")"
+          fi
+          VERSION="${TAG#[vV]}"
+          if [ -z "${VERSION}" ]; then
+            echo "::error::Could not derive release version from tag ${TAG}"
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Apply release version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#[vV]}"
+          if [ -z "${VERSION}" ]; then
+            echo "::error::Could not derive release version from tag ${TAG}"
+            exit 1
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          npm pkg set "version=${VERSION}"
+          echo "Applied package version: $(node -p "require('./package.json').version")"
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build hub web UI
+        run: npm run build:hub
+
+  linux:
+    name: Linux package
+    needs: test
+    runs-on: ubuntu-22.04
+    env:
+      VERSION: ${{ needs.test.outputs.version }}
+      TAG: ${{ needs.test.outputs.tag }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: './package-lock.json'
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Apply release version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#[vV]}"
+          if [ -z "${VERSION}" ]; then
+            echo "::error::Could not derive release version from tag ${TAG}"
+            exit 1
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          npm pkg set "version=${VERSION}"
+          echo "Applied package version: $(node -p "require('./package.json').version")"
+
+      - name: Build hub web UI
+        run: npm run build:hub
+
+      - name: Make Linux deb
+        run: npx electron-forge make --platform=linux --arch=x64 --targets @electron-forge/maker-deb
+
+      - name: Prepare release assets and signed manifest
+        shell: bash
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${UPDATE_SIGNING_KEY:-}" ]; then
+            echo "::error::GitHub secret UPDATE_SIGNING_KEY is not configured"
+            exit 1
+          fi
+          DEB="out/make/deb/x64/vuesp-hub_${VERSION}_amd64.deb"
+          if [ ! -f "${DEB}" ]; then
+            echo "::error::Expected package not found: ${DEB}"
+            find out/make -maxdepth 5 -type f || true
+            exit 1
+          fi
+          mkdir -p release-assets
+          cp "${DEB}" release-assets/
+          ASSET_NAME="$(basename "${DEB}")"
+          URL="https://github.com/bondrogeen/vuesp-hub/releases/download/${TAG}/${ASSET_NAME}"
+          node scripts/release/make-manifest.mjs \
+            --platform linux-x64 \
+            --artifact "${DEB}" \
+            --url "${URL}" \
+            --version "${VERSION}" \
+            --out release-assets/manifest-linux-x64.json
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: release-assets/
+          if-no-files-found: error
+
+  windows:
+    name: Windows installer
+    needs: test
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.test.outputs.version }}
+      TAG: ${{ needs.test.outputs.tag }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: './package-lock.json'
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Apply release version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#[vV]}"
+          if [ -z "${VERSION}" ]; then
+            echo "::error::Could not derive release version from tag ${TAG}"
+            exit 1
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          npm pkg set "version=${VERSION}"
+          echo "Applied package version: $(node -p "require('./package.json').version")"
+
+      - name: Build hub web UI
+        run: npm run build:hub
+
+      - name: Make Windows installer
+        run: npx electron-forge make --platform=win32 --arch=x64
+
+      - name: Locate Windows installer
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          node --input-type=module <<'NODE'
+          import { appendFileSync, copyFileSync, existsSync, readdirSync } from 'node:fs';
+          import path from 'node:path';
+
+          const walk = (directory) =>
+            existsSync(directory)
+              ? readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+                  const child = path.join(directory, entry.name);
+                  return entry.isDirectory() ? walk(child) : [child];
+                })
+              : [];
+          const files = walk('out/make').filter((file) => /\.exe$/i.test(file));
+          const installer = files.find((file) => /setup\.exe$/i.test(file)) ?? files.find((file) => /\.exe$/i.test(file));
+          if (!installer) {
+            console.error('No Windows installer (.exe) found under out/make');
+            process.exit(1);
+          }
+          const name = path.basename(installer);
+          copyFileSync(installer, path.join('release-assets', name));
+          appendFileSync(process.env.GITHUB_OUTPUT, `asset_name=${name}\n`);
+          console.log(`Found Windows installer: ${installer}`);
+          NODE
+
+      - name: Sign Windows manifest
+        shell: bash
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          ASSET_NAME: ${{ steps.prepare.outputs.asset_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${UPDATE_SIGNING_KEY:-}" ]; then
+            echo "::error::GitHub secret UPDATE_SIGNING_KEY is not configured"
+            exit 1
+          fi
+          URL="https://github.com/bondrogeen/vuesp-hub/releases/download/${TAG}/$(node -p "encodeURIComponent(process.env.ASSET_NAME)")"
+          node scripts/release/make-manifest.mjs \
+            --platform win32-x64 \
+            --artifact "release-assets/${ASSET_NAME}" \
+            --url "${URL}" \
+            --version "${VERSION}" \
+            --out release-assets/manifest-win32-x64.json
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: release-assets/
+          if-no-files-found: error
+
+  macos:
+    name: macOS package
+    needs: test
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.test.outputs.version }}
+      TAG: ${{ needs.test.outputs.tag }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: './package-lock.json'
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Apply release version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#[vV]}"
+          if [ -z "${VERSION}" ]; then
+            echo "::error::Could not derive release version from tag ${TAG}"
+            exit 1
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          npm pkg set "version=${VERSION}"
+          echo "Applied package version: $(node -p "require('./package.json').version")"
+
+      - name: Build hub web UI
+        run: npm run build:hub
+
+      - name: Make macOS universal zip
+        run: npx electron-forge make --platform=darwin --arch=universal
+
+      - name: Locate macOS zip
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          node --input-type=module <<'NODE'
+          import { appendFileSync, copyFileSync, existsSync, readdirSync } from 'node:fs';
+          import path from 'node:path';
+
+          const walk = (directory) =>
+            existsSync(directory)
+              ? readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+                  const child = path.join(directory, entry.name);
+                  return entry.isDirectory() ? walk(child) : [child];
+                })
+              : [];
+          const zips = walk('out/make').filter((file) => /\.zip$/i.test(file)).sort();
+          if (zips.length !== 1) {
+            console.error(`Expected one macOS zip under out/make, found ${zips.length}: ${zips.join(', ')}`);
+            process.exit(1);
+          }
+          const name = path.basename(zips[0]);
+          copyFileSync(zips[0], path.join('release-assets', name));
+          appendFileSync(process.env.GITHUB_OUTPUT, `asset_name=${name}\n`);
+          console.log(`Found macOS zip: ${zips[0]}`);
+          NODE
+
+      - name: Sign macOS manifests
+        shell: bash
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          ASSET_NAME: ${{ steps.prepare.outputs.asset_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${UPDATE_SIGNING_KEY:-}" ]; then
+            echo "::error::GitHub secret UPDATE_SIGNING_KEY is not configured"
+            exit 1
+          fi
+          URL="https://github.com/bondrogeen/vuesp-hub/releases/download/${TAG}/$(node -p "encodeURIComponent(process.env.ASSET_NAME)")"
+          node scripts/release/make-manifest.mjs \
+            --platform darwin-x64 \
+            --artifact "release-assets/${ASSET_NAME}" \
+            --url "${URL}" \
+            --version "${VERSION}" \
+            --out release-assets/manifest-darwin-x64.json
+          node scripts/release/make-manifest.mjs \
+            --platform darwin-arm64 \
+            --artifact "release-assets/${ASSET_NAME}" \
+            --url "${URL}" \
+            --version "${VERSION}" \
+            --out release-assets/manifest-darwin-arm64.json
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: release-assets/
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    needs: [test, linux, windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -la release-assets
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.test.outputs.tag }}
+          name: ${{ needs.test.outputs.tag }}
+          draft: ${{ github.event_name == 'workflow_dispatch' }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: release-assets/*
+
+  apt:
+    name: APT repository
+    needs: linux
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-linux
+          path: release-assets
+
+      - name: Restore existing gh-pages content
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p apt-publish
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git fetch --depth=1 origin gh-pages
+            git archive FETCH_HEAD | tar -x -C apt-publish
+          else
+            echo "gh-pages branch does not exist yet; starting with an empty directory"
+          fi
+
+      - name: Build APT repository
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_KEY_ID: ${{ secrets.APT_GPG_KEY_ID }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+        run: node scripts/release/build-apt-repo.mjs --out apt-publish --deb release-assets
+
+      - name: Publish gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./apt-publish
+          publish_branch: gh-pages
+          keep_files: true
+
+      - name: Write APT instructions to summary
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          ## APT repository
+
+          Published at: https://bondrogeen.github.io/vuesp-hub/apt
+
+          ```bash
+          echo "deb [trusted=yes] https://bondrogeen.github.io/vuesp-hub/apt stable main" | sudo tee /etc/apt/sources.list.d/vuesp-hub.list
+          sudo apt update
+          sudo apt install vuesp-hub
+          ```
+          EOF

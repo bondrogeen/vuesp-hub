@@ -1,0 +1,9 @@
+#!/bin/sh
+case "$1" in
+  remove|deconfigure)
+    pkill -TERM -f '^/usr/lib/vuesp-hub/vuesp-hub' 2>/dev/null || true
+    sleep 1
+    pkill -KILL -f '^/usr/lib/vuesp-hub/vuesp-hub' 2>/dev/null || true
+    ;;
+esac
+exit 0

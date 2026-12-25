@@ -72,6 +72,8 @@ export interface IHubOptions {
   moduleRunnerPath?: string;
   modulesDirectory?: string;
   modulesCatalogUrl?: string;
+  /** Desktop shell restart hook invoked after an in-app package update. */
+  onDesktopUpdateInstalled?: () => void;
 }
 
 export interface IHub {
@@ -117,6 +119,7 @@ export const createHub = ({
   moduleRunnerPath,
   modulesDirectory,
   modulesCatalogUrl,
+  onDesktopUpdateInstalled,
 }: IHubOptions): IHub => {
   const deviceDiscovery = new DeviceDiscovery();
   const updateDeviceEndpoint = async (recordId: number, endpoint: { ip: string; port: number }): Promise<void> => {
@@ -369,6 +372,7 @@ export const createHub = ({
     ...(audit ? { audit } : {}),
     ...(update ? { update } : {}),
     adapters,
+    ...(onDesktopUpdateInstalled ? { onDesktopUpdateInstalled } : {}),
     host,
     port,
   });

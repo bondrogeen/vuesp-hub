@@ -52,6 +52,7 @@ export const createRouter = ({
   audit,
   update,
   adapters,
+  onDesktopUpdateInstalled,
 }: {
   getDeviceModel: () => Promise<IDeviceRepository>;
   deviceDiscovery?: DeviceDiscovery;
@@ -70,6 +71,7 @@ export const createRouter = ({
   audit?: AuditLog;
   update?: UpdateManager;
   adapters?: AdapterManager;
+  onDesktopUpdateInstalled?: () => void;
 }) => {
   const router = express.Router();
 
@@ -78,7 +80,15 @@ export const createRouter = ({
   router.use('/device', createVuespRouter(getDeviceModel, deviceDiscovery));
   if (cloud) router.use('/cloud', createCloudRouter(cloud));
   if (moduleHost) router.use('/modules', createModuleRouter({ moduleHost, auth, catalog: moduleCatalog }));
-  if (core) router.use('/system', createSystemRouter(core, backup, audit, update));
+  if (core) {
+    router.use('/system', createSystemRouter(
+      core,
+      backup,
+      audit,
+      update,
+      onDesktopUpdateInstalled ? { onDesktopUpdateInstalled } : {},
+    ));
+  }
   if (objects) router.use('/objects', createObjectRouter(objects));
   if (adapters) router.use('/adapters', createAdapterRouter(adapters));
   router.use('/panels', createPanelsRouter(storeModel));

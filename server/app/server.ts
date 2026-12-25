@@ -71,6 +71,7 @@ interface ServerOptions {
   update?: UpdateManager;
   adapters?: AdapterManager;
   phoneAdapter?: PhoneAdapter;
+  onDesktopUpdateInstalled?: () => void;
   host?: string;
   port?: number;
 }
@@ -98,6 +99,7 @@ export const server = ({
   update,
   adapters,
   phoneAdapter,
+  onDesktopUpdateInstalled,
   host = defaultHost,
   port = defaultPort,
 }: ServerOptions) => {
@@ -249,7 +251,26 @@ export const server = ({
       );
     }
 
-    const apiRouter = createRouter({ getDeviceModel, deviceDiscovery, storeModel, auth, cloud, moduleHost, moduleCatalog, core, objects, actions, history, automation, scripts, backup, audit, update, adapters });
+    const apiRouter = createRouter({
+      getDeviceModel,
+      deviceDiscovery,
+      storeModel,
+      auth,
+      cloud,
+      moduleHost,
+      moduleCatalog,
+      core,
+      objects,
+      actions,
+      history,
+      automation,
+      scripts,
+      backup,
+      audit,
+      update,
+      adapters,
+      ...(onDesktopUpdateInstalled ? { onDesktopUpdateInstalled } : {}),
+    });
     // Mobile LAN access has its own long-lived token and must be mounted
     // before the admin-session middleware for /api/v1.
     if (cloud) app.use('/api/v1/mobile', createMobileRouter({ cloud, objects, actions, storeModel }));
