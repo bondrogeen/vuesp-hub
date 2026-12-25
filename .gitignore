@@ -88,7 +88,7 @@ typings/
 # Electron-Forge
 out/
 dist/
-release/
+/release/
 
 # Local architecture/plan notes — tracked later, on purpose for now
 docs/architecture/device-api-contracts-ru.md
