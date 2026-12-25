@@ -14,10 +14,6 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   test:
     name: Test and build
@@ -262,9 +258,13 @@ jobs:
           if-no-files-found: error
 
   macos:
-    name: macOS package
+    name: macOS package (${{ matrix.arch }})
     needs: test
     runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
     env:
       VERSION: ${{ needs.test.outputs.version }}
       TAG: ${{ needs.test.outputs.tag }}
@@ -298,17 +298,19 @@ jobs:
       - name: Build hub web UI
         run: npm run build:hub
 
-      - name: Make macOS universal zip
-        run: npx electron-forge make --platform=darwin --arch=universal
+      - name: Make macOS zip (${{ matrix.arch }})
+        run: npx electron-forge make --platform=darwin --arch=${{ matrix.arch }}
 
       - name: Locate macOS zip
         id: prepare
         shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           mkdir -p release-assets
           node --input-type=module <<'NODE'
-          import { appendFileSync, copyFileSync, existsSync, readdirSync } from 'node:fs';
+          import { appendFileSync, copyFileSync, existsSync, readdirSync, statSync } from 'node:fs';
           import path from 'node:path';
 
           const walk = (directory) =>
@@ -318,22 +320,27 @@ jobs:
                   return entry.isDirectory() ? walk(child) : [child];
                 })
               : [];
-          const zips = walk('out/make').filter((file) => /\.zip$/i.test(file)).sort();
-          if (zips.length !== 1) {
-            console.error(`Expected one macOS zip under out/make, found ${zips.length}: ${zips.join(', ')}`);
+          const zips = walk('out/make').filter((file) => /\.zip$/i.test(file));
+          if (zips.length === 0) {
+            console.error(`No macOS zip found under out/make. Found files: ${walk('out/make').join(', ')}`);
             process.exit(1);
           }
-          const name = path.basename(zips[0]);
-          copyFileSync(zips[0], path.join('release-assets', name));
+          const zip = zips.length === 1 ? zips[0] : zips.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+          if (zips.length > 1) {
+            console.log(`Found ${zips.length} macOS zips, using newest: ${zip}`);
+          }
+          const name = `VuespHub-${process.env.VERSION}-darwin-${process.env.ARCH}.zip`;
+          copyFileSync(zip, path.join('release-assets', name));
           appendFileSync(process.env.GITHUB_OUTPUT, `asset_name=${name}\n`);
-          console.log(`Found macOS zip: ${zips[0]}`);
+          console.log(`Found macOS zip: ${zip}`);
           NODE
 
-      - name: Sign macOS manifests
+      - name: Sign macOS manifest
         shell: bash
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           ASSET_NAME: ${{ steps.prepare.outputs.asset_name }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           if [ -z "${UPDATE_SIGNING_KEY:-}" ]; then
@@ -342,22 +349,16 @@ jobs:
           fi
           URL="https://github.com/bondrogeen/vuesp-hub/releases/download/${TAG}/$(node -p "encodeURIComponent(process.env.ASSET_NAME)")"
           node scripts/release/make-manifest.mjs \
-            --platform darwin-x64 \
+            --platform "darwin-${ARCH}" \
             --artifact "release-assets/${ASSET_NAME}" \
             --url "${URL}" \
             --version "${VERSION}" \
-            --out release-assets/manifest-darwin-x64.json
-          node scripts/release/make-manifest.mjs \
-            --platform darwin-arm64 \
-            --artifact "release-assets/${ASSET_NAME}" \
-            --url "${URL}" \
-            --version "${VERSION}" \
-            --out release-assets/manifest-darwin-arm64.json
+            --out "release-assets/manifest-darwin-${ARCH}.json"
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: release-macos
+          name: release-macos-${{ matrix.arch }}
           path: release-assets/
           if-no-files-found: error
 
