@@ -132,6 +132,21 @@ class VuespDevices extends EventEmitter {
     }
     return false
   }
+
+  #find(find: string) {
+    if (!find) return undefined;
+    return this.#devices.find(device => device.uuid === find || device.ip === find || device.name === find);
+  }
+
+  onSendText(find: string, text: string) {
+    const device = this.#find(find);
+    return device ? device.sendText(text) : false;
+  }
+
+  onSendBinary(find: string, data: Buffer | Uint8Array) {
+    const device = this.#find(find);
+    return device ? device.sendBinary(data) : false;
+  }
   onSendAll(comm: string, data?: TDeviceCommandPayload) {
     this.#devices.forEach(device => {
       device.send(comm, data);

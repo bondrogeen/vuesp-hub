@@ -89,6 +89,37 @@ test('coalesces concurrent starts', async () => {
   assert.equal(connectionCount, 1);
 });
 
+test('forwards voice text and binary sends when the manager supports them', async () => {
+  const texts: Array<{ target: string; text: string }> = [];
+  const binaries: Array<{ target: string; data: Buffer }> = [];
+  class VoiceDeviceManager extends FakeDeviceManager {
+    onSendText(target: string, text: string): boolean {
+      texts.push({ target, text });
+      return true;
+    }
+
+    onSendBinary(target: string, data: Buffer | Uint8Array): boolean {
+      binaries.push({ target, data: Buffer.from(data) });
+      return true;
+    }
+  }
+  const manager = new VoiceDeviceManager();
+  const runtime = new DeviceRuntime({
+    loadDevices: async () => [],
+    createConnections: () => manager,
+  });
+  assert.equal(runtime.sendText('dev', 'before'), false);
+  assert.equal(runtime.sendBinary('dev', Buffer.from([1])), false);
+
+  await runtime.start();
+  assert.equal(runtime.sendText('dev', '{"type":"voice_open"}'), true);
+  const audio = Buffer.from([0xff, 0x01, 7]);
+  assert.equal(runtime.sendBinary('dev', audio), true);
+  assert.deepEqual(texts, [{ target: 'dev', text: '{"type":"voice_open"}' }]);
+  assert.deepEqual(binaries, [{ target: 'dev', data: audio }]);
+  await runtime.stop();
+});
+
 test('disconnects and detaches a manager when startup fails', async () => {
   const manager = new FakeDeviceManager();
   manager.connection = async () => {

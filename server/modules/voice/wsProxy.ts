@@ -6,21 +6,31 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { bearerToken } from '@server/modules/auth/api/middleware.ts';
 import type { IAuthService } from '@server/modules/auth/application/authService.ts';
 import { readCookie, SESSION_COOKIE } from '@server/shared/security/sessionCookie.ts';
+import { parseVoiceHello } from '@root/shared/voiceProtocol.ts';
+import {
+  createVoiceSessionHost,
+  type IVoiceWebSocketVoiceOptions,
+} from './sessionHost.ts';
+
+export type {
+  IVoiceWebSocketVoiceOptions,
+  TVoiceLogger,
+} from './sessionHost.ts';
 
 const VOICE_PATH = '/ws/voice';
-const DEFAULT_GATEWAY_URL = 'ws://192.168.11.107:8100';
-const HANDSHAKE_TIMEOUT_MS = 10_000;
-const MAX_PENDING_MESSAGES = 64;
+const HANDSHAKE_TIMEOUT_MS = 5_000;
 const MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
-const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
-
-interface IPendingFrame {
-  data: WebSocket.RawData;
-  binary: boolean;
-}
 
 export interface IVoiceWebSocketProxy {
+  reload: () => void;
   close: () => void;
+}
+
+export interface IVoiceWebSocketOptions {
+  auth?: IAuthService;
+  voice?: IVoiceWebSocketVoiceOptions;
+  /** Optional override for the hello handshake timeout (tests). */
+  handshakeTimeoutMs?: number;
 }
 
 const rejectUpgrade = (socket: Duplex, status: number, reason: string): void => {
@@ -37,13 +47,6 @@ const isVoicePath = (url: string | undefined): boolean => {
   return pathname === VOICE_PATH || pathname === `${VOICE_PATH}/`;
 };
 
-const gatewayUrl = (): string => process.env.VUESP_VOICE_GATEWAY_URL?.trim() || DEFAULT_GATEWAY_URL;
-
-const gatewayToken = (): string | undefined => {
-  const token = process.env.VUESP_VOICE_GATEWAY_TOKEN?.trim();
-  return token || undefined;
-};
-
 const voiceToken = (): string | undefined => {
   const token = process.env.VUESP_VOICE_TOKEN?.trim();
   return token || undefined;
@@ -55,17 +58,63 @@ const tokensEqual = (left: string, right: string): boolean => {
   return a.length === b.length && timingSafeEqual(a, b);
 };
 
+const toBuffer = (data: WebSocket.RawData): Buffer => {
+  if (Buffer.isBuffer(data)) return data;
+  if (Array.isArray(data)) return Buffer.concat(data);
+  if (data instanceof ArrayBuffer) return Buffer.from(new Uint8Array(data));
+  return Buffer.from(data as ArrayBuffer);
+};
+
+const safeTerminate = (socket: WebSocket | null | undefined): void => {
+  if (!socket) return;
+  try {
+    socket.terminate();
+  } catch {
+    // The socket is already closed.
+  }
+};
+
+const safeClose = (socket: WebSocket | null | undefined, code?: number): void => {
+  if (!socket) return;
+  try {
+    if (socket.readyState === WebSocket.OPEN) {
+      if (code !== undefined && Number.isInteger(code) && code >= 1000 && code <= 4999 && code !== 1005 && code !== 1006) {
+        socket.close(code);
+      } else {
+        socket.close();
+      }
+    } else if (socket.readyState !== WebSocket.CLOSED) {
+      socket.terminate();
+    }
+  } catch {
+    safeTerminate(socket);
+  }
+};
+
+const rejectClient = (client: WebSocket, code: string, message: string, closeCode = 1008): void => {
+  if (client.readyState === WebSocket.OPEN) {
+    try {
+      client.send(JSON.stringify({ type: 'error', code, message }));
+    } catch {
+      // The socket may already be closing.
+    }
+    safeClose(client, closeCode);
+    return;
+  }
+  safeTerminate(client);
+};
+
 /**
- * Proxies browser WebSocket connections from `/ws/voice` to the GigaEdge voice
- * gateway. Frames are forwarded as-is in both directions (text JSON protocol
- * and binary PCM TTS); the hub does not parse the stream.
+ * Voice WebSocket endpoint `/ws/voice` (protocol v2). Handles authentication,
+ * mandatory `hello` handshake, endpoint registration, profile resolution and
+ * starts one hub-side orchestrator session per endpoint.
  */
 export const attachVoiceWebSocket = (
   httpServer: HttpServer,
-  { auth }: { auth?: IAuthService } = {},
+  { auth, voice, handshakeTimeoutMs = HANDSHAKE_TIMEOUT_MS }: IVoiceWebSocketOptions = {},
 ): IVoiceWebSocketProxy => {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
-  const active = new Set<{ terminate: () => void }>();
+  const sessionHost = voice ? createVoiceSessionHost(voice) : undefined;
   let closed = false;
 
   const onUpgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
@@ -102,127 +151,74 @@ export const attachVoiceWebSocket = (
 
   httpServer.on('upgrade', onUpgrade);
 
-  wss.on('connection', (client: WebSocket) => {
-    const pending: IPendingFrame[] = [];
-    let upstream: WebSocket | null = null;
-    let cleaned = false;
-
-    const safeTerminate = (socket: WebSocket | null | undefined): void => {
-      if (!socket) return;
-      try {
-        socket.terminate();
-      } catch {
-        // The socket is already closed.
-      }
-    };
-
-    const safeClose = (socket: WebSocket | null | undefined, code?: number): void => {
-      if (!socket) return;
-      try {
-        if (socket.readyState === WebSocket.OPEN) {
-          if (code !== undefined && Number.isInteger(code) && code >= 1000 && code <= 4999 && code !== 1005 && code !== 1006) {
-            socket.close(code);
-          } else {
-            socket.close();
-          }
-        } else if (socket.readyState !== WebSocket.CLOSED) {
-          socket.terminate();
-        }
-      } catch {
-        safeTerminate(socket);
-      }
-    };
-
-    const cleanup = (): boolean => {
-      if (cleaned) return false;
-      cleaned = true;
-      active.delete(handle);
-      pending.length = 0;
-      return true;
-    };
-
-    const terminateBoth = (): void => {
-      if (!cleanup()) return;
-      safeTerminate(client);
-      safeTerminate(upstream);
-    };
-
-    const handle = { terminate: terminateBoth };
-    active.add(handle);
-
-    const url = gatewayUrl();
-    const token = gatewayToken();
-    try {
-      upstream = new WebSocket(url, {
-        handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
-        ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
-      });
-    } catch (error) {
-      console.warn(`Voice gateway connection failed: ${error instanceof Error ? error.message : String(error)}`);
-      if (cleanup()) safeClose(client, 1011);
+  const startSession = (client: WebSocket): void => {
+    if (!voice || !sessionHost) {
+      rejectClient(client, 'not_configured', 'Голосовой оркестратор недоступен', 1011);
       return;
     }
+    if (!voice.deps) {
+      rejectClient(client, 'not_configured', 'Оркестратор голоса недоступен: не подключён каталог устройств', 1011);
+      return;
+    }
+    let handshakeDone = false;
+    const timer = setTimeout(() => {
+      if (handshakeDone) return;
+      handshakeDone = true;
+      cleanupEarly();
+      rejectClient(client, 'invalid_hello', 'hello handshake timed out', 1008);
+    }, handshakeTimeoutMs);
+    timer.unref?.();
 
-    const gateway = upstream;
+    const cleanupEarly = (): void => {
+      clearTimeout(timer);
+      client.off('message', onEarlyMessage);
+      client.off('close', onEarlyClose);
+      client.off('error', onEarlyClose);
+    };
 
-    gateway.on('open', () => {
-      while (pending.length) {
-        const frame = pending.shift();
-        if (!frame) break;
-        if (gateway.readyState !== WebSocket.OPEN) break;
-        if (gateway.bufferedAmount > MAX_BUFFERED_BYTES) {
-          terminateBoth();
-          return;
-        }
-        gateway.send(frame.data, { binary: frame.binary });
-      }
-    });
+    const failEarly = (message: string): void => {
+      if (handshakeDone) return;
+      handshakeDone = true;
+      cleanupEarly();
+      rejectClient(client, 'invalid_hello', message, 1008);
+    };
 
-    gateway.on('message', (data, isBinary) => {
-      if (client.readyState !== WebSocket.OPEN) return;
-      if (client.bufferedAmount > MAX_BUFFERED_BYTES) {
-        terminateBoth();
+    const onEarlyMessage = (data: WebSocket.RawData, isBinary: boolean): void => {
+      if (handshakeDone) return;
+      if (isBinary) {
+        failEarly('first message must be a text hello');
         return;
       }
-      client.send(data, { binary: isBinary });
-    });
-
-    gateway.on('close', code => {
-      if (!cleanup()) return;
-      safeClose(client, code);
-    });
-
-    gateway.on('error', error => {
-      console.warn(`Voice gateway connection error: ${error.message}`);
-      terminateBoth();
-    });
-
-    client.on('message', (data, isBinary) => {
-      if (gateway.readyState === WebSocket.OPEN) {
-        if (gateway.bufferedAmount > MAX_BUFFERED_BYTES) {
-          terminateBoth();
-          return;
-        }
-        gateway.send(data, { binary: isBinary });
+      let raw: unknown;
+      try {
+        raw = JSON.parse(toBuffer(data).toString('utf8'));
+      } catch {
+        failEarly('hello must be valid JSON');
         return;
       }
-      if (gateway.readyState === WebSocket.CONNECTING) {
-        if (pending.length >= MAX_PENDING_MESSAGES) {
-          terminateBoth();
-          return;
-        }
-        pending.push({ data, binary: isBinary });
+      const parsed = parseVoiceHello(raw);
+      if (!parsed.ok) {
+        failEarly(parsed.error);
+        return;
       }
-    });
+      handshakeDone = true;
+      cleanupEarly();
+      sessionHost.accept(client, parsed.hello);
+    };
 
-    client.on('close', () => {
-      if (!cleanup()) return;
-      safeClose(gateway);
-    });
+    const onEarlyClose = (): void => {
+      if (handshakeDone) return;
+      handshakeDone = true;
+      cleanupEarly();
+    };
 
-    client.on('error', () => {
-      terminateBoth();
-    });
+    client.on('message', onEarlyMessage);
+    client.once('close', onEarlyClose);
+    client.once('error', onEarlyClose);
+  };
+
+  wss.on('connection', (client: WebSocket) => {
+    startSession(client);
   });
 
   wss.on('error', error => {
@@ -230,12 +226,14 @@ export const attachVoiceWebSocket = (
   });
 
   return {
+    reload: () => {
+      sessionHost?.reload();
+    },
     close: () => {
       if (closed) return;
       closed = true;
       httpServer.off('upgrade', onUpgrade);
-      for (const handle of [...active]) handle.terminate();
-      active.clear();
+      sessionHost?.close();
       try {
         wss.close();
       } catch {

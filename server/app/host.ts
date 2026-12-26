@@ -59,6 +59,8 @@ export interface IHubOptions {
   closeDeviceModel?: () => Promise<void> | void;
   storeModel: TStoreModelFactory;
   serialSettingsStore: ISettingsStore;
+  voiceSettingsStore?: ISettingsStore;
+  voiceProfilesStore?: ISettingsStore;
   scriptRunnerPath?: string;
   staticDirectory?: string;
   auth?: IAuthService;
@@ -109,6 +111,8 @@ export const createHub = ({
   closeDeviceModel,
   storeModel,
   serialSettingsStore,
+  voiceSettingsStore,
+  voiceProfilesStore,
   scriptRunnerPath,
   staticDirectory,
   auth,
@@ -359,7 +363,9 @@ export const createHub = ({
     getDeviceModel,
     storeModel: effectiveStoreModel,
     serialSettingsStore,
-      auth,
+    voiceSettingsStore,
+    voiceProfilesStore,
+    auth,
     access,
     cloud,
     moduleHost,
@@ -370,6 +376,7 @@ export const createHub = ({
     objects,
     actions,
     logical,
+    ...(dataDirectory ? { dataDirectory } : {}),
     ...(historyStore ? { history: historyStore } : {}),
     automation,
     ...(scripts ? { scripts } : {}),

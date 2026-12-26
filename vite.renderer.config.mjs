@@ -28,19 +28,19 @@ export default defineConfig({
         host: '0.0.0.0',
         proxy: {
             '/api/v1': {
-                target: 'http://localhost:3005',
+                target: 'http://localhost:8888',
                 changeOrigin: true,
             },
             '/proxy': {
-                target: 'http://localhost:3005',
+                target: 'http://localhost:8888',
                 changeOrigin: true,
             },
             '/modules': {
-                target: 'http://localhost:3005',
+                target: 'http://localhost:8888',
                 changeOrigin: true,
             },
             '/ws/': {
-                target: 'ws://localhost:3005',
+                target: 'ws://localhost:8888',
                 ws: true,
                 changeOrigin: true
             },

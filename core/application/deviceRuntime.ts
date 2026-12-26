@@ -11,6 +11,8 @@ export interface IDeviceConnectionManager {
   getState(target: string): Record<string, unknown> | null;
   onSend(target: string, command: string, data?: TDeviceCommandPayload): boolean;
   onSendAll(command: string, data?: TDeviceCommandPayload): boolean;
+  onSendText?(target: string, text: string): boolean;
+  onSendBinary?(target: string, data: Buffer | Uint8Array): boolean;
 }
 
 export interface IDeviceRuntimeOptions<TDevice> {
@@ -90,6 +92,14 @@ export class DeviceRuntime<TDevice> extends EventEmitter {
 
   sendAll(command: string, data?: TDeviceCommandPayload): boolean {
     return this.manager?.onSendAll(command, data) ?? false;
+  }
+
+  sendText(target: string, text: string): boolean {
+    return this.manager?.onSendText?.(target, text) ?? false;
+  }
+
+  sendBinary(target: string, data: Buffer | Uint8Array): boolean {
+    return this.manager?.onSendBinary?.(target, data) ?? false;
   }
 
   getList(): unknown[] {

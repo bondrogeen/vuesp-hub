@@ -34,11 +34,6 @@ export const createDeviceMenu = (t: Translate): IMenuType[] => [
         path: '/modbus/',
       },
       {
-        name: t('automations.title'),
-        icon: 'clock',
-        path: '/automations/',
-      },
-      {
         name: t('system.title'),
         icon: 'gauge',
         path: '/system/',

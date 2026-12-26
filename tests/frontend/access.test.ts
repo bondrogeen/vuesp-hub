@@ -13,6 +13,7 @@ test('role page access uses one defaults table', () => {
   assert.equal(ACCESS_PAGES.some(page => (page.key as string) === 'raw'), false);
   assert.equal(ACCESS_PAGES.some(page => (page.key as string) === 'panels'), false);
   assert.equal(ACCESS_PAGES.some(page => (page.key as string) === 'areas'), false);
+  assert.equal(ACCESS_PAGES.some(page => (page.key as string) === 'automations'), false);
   assert.ok(DEFAULT_ROLE_PAGES.viewer.includes('devices'));
 });
 

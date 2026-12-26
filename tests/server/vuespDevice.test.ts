@@ -21,6 +21,7 @@ class FakeWebSocket extends EventEmitter {
   readyState: number;
   binaryType = 'arraybuffer';
   sent: WebSocket.RawData[] = [];
+  sentOptions: Array<{ binary?: boolean } | undefined> = [];
 
   constructor(address: string, options?: WebSocket.ClientOptions) {
     super();
@@ -40,8 +41,9 @@ class FakeWebSocket extends EventEmitter {
     this.emit('close', 1006, Buffer.alloc(0));
   }
 
-  send(data: WebSocket.RawData) {
-    this.sent.push(data);
+  send(data: WebSocket.RawData | string | Uint8Array, options?: { binary?: boolean }) {
+    this.sent.push(data as WebSocket.RawData);
+    this.sentOptions.push(options);
   }
 }
 
@@ -737,4 +739,115 @@ test('periodically polls INFO while connected and stops after disconnect', async
   const sentAfterDisconnect = socket.sent.length;
   await delay(30);
   assert.equal(socket.sent.length, sentAfterDisconnect);
+});
+
+test('routes text and tagged voice audio frames without decoding them as protocol frames', async () => {
+  const definition = {
+    enums: { KEY: { INFO: 0, CUSTOM: 1 } },
+    structs: {
+      Info: [
+        { name: 'key', type: 'uint8_t' },
+        { name: 'id', type: 'uint32_t' },
+      ],
+      Custom: [
+        { name: 'key', type: 'uint8_t' },
+        { name: 'value', type: 'uint16_t' },
+      ],
+    },
+  };
+  const device = new Device(
+    { ip: '192.0.2.80', reconnectDelay: 10, maxReconnectDelay: 20 },
+    {
+      WebSocketClass: FakeWebSocket,
+      fetchClient: {
+        get: async ({ url }) => {
+          if (url.endsWith('/default.json')) return { data: { struct: definition, dashboard: [], menu: [] } };
+          return { data: [] };
+        },
+      },
+    },
+  );
+  devices.push(device);
+  const events: IDeviceEventPayload[] = [];
+  device.on('*', payload => events.push(payload));
+
+  device.connect();
+  const socket = FakeWebSocket.instances[0];
+  socket.emit('open', {});
+  await delay(5);
+
+  const text = JSON.stringify({ type: 'hello', protocol: 2 });
+  socket.emit('message', Buffer.from(text), false);
+  const voiceText = events.find(payload => payload.event === 'voice-text') as
+    | (IDeviceEventPayload & { text?: string })
+    | undefined;
+  assert.equal(voiceText?.text, text);
+
+  socket.emit('message', Buffer.from([0xff, 0x01, 1, 2, 3, 4]), true);
+  const voiceAudio = events.find(payload => payload.event === 'voice-audio') as
+    | (IDeviceEventPayload & { audio?: Buffer })
+    | undefined;
+  assert.ok(Buffer.isBuffer(voiceAudio?.audio));
+  assert.deepEqual([...voiceAudio!.audio!], [1, 2, 3, 4]);
+
+  // 0xFF-prefixed frames must never reach the protocol decoder.
+  assert.equal(events.filter(payload => payload.event === 'message').length, 0);
+
+  const encoder = new VuespStruct();
+  encoder.init(definition);
+  const stateFrame = encoder.set('CUSTOM', { value: 42 });
+  assert.ok(stateFrame);
+  socket.emit('message', stateFrame, true);
+  const message = events.find(payload => payload.event === 'message');
+  assert.equal(message?.key, 'CUSTOM');
+  assert.deepEqual(message?.data, { key: 1, value: 42 });
+});
+
+test('sendText and sendBinary write frames only while connected and open', async () => {
+  const definition = {
+    enums: { KEY: { INFO: 0 } },
+    structs: {
+      Info: [
+        { name: 'key', type: 'uint8_t' },
+        { name: 'id', type: 'uint32_t' },
+      ],
+    },
+  };
+  const device = new Device(
+    { ip: '192.0.2.81', reconnectDelay: 10, maxReconnectDelay: 20 },
+    {
+      WebSocketClass: FakeWebSocket,
+      fetchClient: {
+        get: async ({ url }) => {
+          if (url.endsWith('/default.json')) return { data: { struct: definition } };
+          return { data: [] };
+        },
+      },
+    },
+  );
+  devices.push(device);
+
+  assert.equal(device.sendText('early'), false);
+  assert.equal(device.sendBinary(Buffer.from([0xff, 0x01])), false);
+
+  device.connect();
+  const socket = FakeWebSocket.instances[0];
+  socket.emit('open', {});
+  await delay(5);
+
+  socket.readyState = FakeWebSocket.CLOSING;
+  assert.equal(device.sendText('closed'), false);
+  socket.readyState = FakeWebSocket.OPEN;
+
+  assert.equal(device.sendText('{"type":"voice_open"}'), true);
+  assert.equal(socket.sent.at(-1), '{"type":"voice_open"}');
+
+  const audio = Buffer.from([0xff, 0x01, 5, 6]);
+  assert.equal(device.sendBinary(audio), true);
+  assert.equal(socket.sent.at(-1), audio);
+  assert.equal(socket.sentOptions.at(-1)?.binary, true);
+
+  device.disconnect();
+  assert.equal(device.sendText('after'), false);
+  assert.equal(device.sendBinary(audio), false);
 });

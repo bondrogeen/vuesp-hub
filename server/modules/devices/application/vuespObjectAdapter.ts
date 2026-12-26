@@ -176,6 +176,7 @@ export const attachVuespObjects = (
   };
 
   const onData = (payload: IDeviceEvent): void => {
+    if (payload.event === 'voice-text' || payload.event === 'voice-audio') return;
     const entry = findEntry(payload);
     if (!entry) return;
     const deviceId = String(entry.uuid ?? entry.id ?? entry.ip);

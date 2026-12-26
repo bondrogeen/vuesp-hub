@@ -28,14 +28,13 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /**
- * MCP endpoint that GigaEdge uses as a Home Assistant Assist server. It has
- * its own Bearer token because the gateway is not a browser with a session
- * cookie, and it is mounted before the hub session guard.
+ * MCP endpoint used by external voice clients (Home Assistant Assist and
+ * similar). It has its own Bearer token because such clients are not browsers
+ * with a session cookie, and it is mounted before the hub session guard.
  */
-export const createVoiceRouter = ({ objects, actions, storeModel, logical }: IVoiceRouterOptions) => {
-  const router = Router();
+export const createVoiceDeps = ({ objects, actions, storeModel, logical }: IVoiceRouterOptions): IMcpDeps => {
   const loadEntities = createVoiceCatalog({ objects, storeModel, ...(logical ? { logical } : {}) });
-  const deps: IMcpDeps = {
+  return {
     loadEntities,
     execute: input => {
       if (input.logicalId && input.capability) {
@@ -61,6 +60,11 @@ export const createVoiceRouter = ({ objects, actions, storeModel, logical }: IVo
       });
     },
   };
+};
+
+export const createVoiceRouter = (options: IVoiceRouterOptions) => {
+  const router = Router();
+  const deps = createVoiceDeps(options);
   let warnedOpen = false;
   let warnedDisabled = false;
 

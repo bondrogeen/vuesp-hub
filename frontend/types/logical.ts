@@ -12,6 +12,10 @@ export type TLogicalStateStatus = 'live' | 'stale' | 'unknown' | 'error';
 
 export type TLogicalActionStatus = 'confirmed' | 'accepted' | 'partial' | 'failed' | 'timeout';
 
+export type TLogicalStatusTone = 'gray' | 'green' | 'amber' | 'red';
+
+export type TLogicalSourceFilter = 'all' | TLogicalDeviceSource;
+
 export interface ILogicalCapabilityItem {
   name: string;
   value: string;
@@ -152,8 +156,14 @@ export interface ILogicalDeviceGroup {
   devices: ILogicalDeviceView[];
 }
 
+export interface ILogicalActionBusy {
+  logicalId: string;
+  capabilityKey: string;
+}
+
 export interface ILogicalValueLabels {
   on: string;
   off: string;
   empty?: string;
+  unknown?: string;
 }

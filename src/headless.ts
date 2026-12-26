@@ -19,7 +19,7 @@ const usage = `Usage: vuesp-hub [options]
 
 Options:
   --host <address>       HTTP/Socket.IO bind address (default: 127.0.0.1, env: VUESP_HOST)
-  --port <port>          HTTP/Socket.IO port (default: 3005, env: VUESP_PORT)
+  --port <port>          HTTP/Socket.IO port (default: 8888, env: VUESP_PORT)
   --data-dir <path>      Database and settings directory (default: XDG data dir, env: VUESP_DATA_DIR)
   --static-dir <path>    Built web UI directory (default: bundled web/)
   --script-runner <path> Script runner process bundle (env: VUESP_SCRIPT_RUNNER)
@@ -53,7 +53,7 @@ export const main = async () => {
   }
 
   const host = values.host ?? process.env.VUESP_HOST ?? '127.0.0.1';
-  const port = Number(values.port ?? process.env.VUESP_PORT ?? 3005);
+  const port = Number(values.port ?? process.env.VUESP_PORT ?? 8888);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new TypeError(`Invalid port: ${values.port}`);
   }
@@ -103,6 +103,8 @@ export const main = async () => {
     closeDeviceModel,
     storeModel: createJsonStoreModel(path.join(dataDirectory, 'store.json')),
     serialSettingsStore: createJsonSettingsStore(path.join(dataDirectory, 'settings.json')),
+    voiceSettingsStore: createJsonSettingsStore(path.join(dataDirectory, 'voice.json')),
+    voiceProfilesStore: createJsonSettingsStore(path.join(dataDirectory, 'voice-profiles.json')),
     scriptRunnerPath,
     auth: createAuthService({ dataDirectory }),
     access: createJsonAccessRepository({ dataDirectory }),

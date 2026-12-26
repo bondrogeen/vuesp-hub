@@ -39,7 +39,7 @@ test('starts, stops and starts a fresh hub instance with status transitions', as
       return hub;
     },
     host: '127.0.0.1',
-    port: 3005,
+    port: 8888,
     logger,
     now: () => 123,
   });
@@ -52,8 +52,8 @@ test('starts, stops and starts a fresh hub instance with status transitions', as
   const running = engine.getStatus();
   assert.equal(running.state, 'running');
   assert.equal(running.host, '127.0.0.1');
-  assert.equal(running.port, 3005);
-  assert.equal(running.url, 'http://127.0.0.1:3005');
+  assert.equal(running.port, 8888);
+  assert.equal(running.url, 'http://127.0.0.1:8888');
   assert.equal(running.startedAt, 123);
   assert.equal(running.lastError, null);
   assert.equal(hubs.length, 1);
@@ -87,7 +87,7 @@ test('captures startup failures and recovers on the next start', async () => {
       return createFakeHub();
     },
     host: '127.0.0.1',
-    port: 3005,
+    port: 8888,
     logger,
   });
 
@@ -110,20 +110,20 @@ test('cleans up a hub whose start failed and keeps the startup error', async () 
   const engine = new HubEngine({
     createHub: () => ({
       async start() {
-        throw new Error('listen EADDRINUSE: address already in use 127.0.0.1:3005');
+        throw new Error('listen EADDRINUSE: address already in use 127.0.0.1:8888');
       },
       async stop() {
         stopCalls += 1;
       },
     }),
     host: '127.0.0.1',
-    port: 3005,
+    port: 8888,
     logger,
   });
 
   await engine.start();
   assert.equal(engine.getStatus().state, 'error');
-  assert.equal(engine.getStatus().lastError, 'listen EADDRINUSE: address already in use 127.0.0.1:3005');
+  assert.equal(engine.getStatus().lastError, 'listen EADDRINUSE: address already in use 127.0.0.1:8888');
   assert.equal(stopCalls, 1);
 });
 
@@ -136,7 +136,7 @@ test('captures shutdown errors and stop timeouts', async () => {
       },
     }),
     host: '127.0.0.1',
-    port: 3005,
+    port: 8888,
     stopTimeoutMs: 1_000,
     logger,
   });
@@ -150,7 +150,7 @@ test('captures shutdown errors and stop timeouts', async () => {
       onStop: () => new Promise<void>(() => undefined),
     }),
     host: '127.0.0.1',
-    port: 3005,
+    port: 8888,
     stopTimeoutMs: 20,
     logger,
   });
@@ -177,7 +177,7 @@ test('serializes concurrent start and restart requests', async () => {
       return hub;
     },
     host: '127.0.0.1',
-    port: 3005,
+    port: 8888,
     logger,
   });
 
@@ -206,11 +206,11 @@ test('second instance refresh is a no-op for the lifecycle and formats IPv6 URLs
   const engine = new HubEngine({
     createHub: () => hub,
     host: '::1',
-    port: 3005,
+    port: 8888,
     logger,
   });
 
-  assert.equal(engine.getStatus().url, 'http://[::1]:3005');
+  assert.equal(engine.getStatus().url, 'http://[::1]:8888');
   await engine.start();
   await engine.start();
   await engine.stop();

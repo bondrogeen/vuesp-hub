@@ -193,7 +193,7 @@ Installed vuesp-hub.
   Binary:  $prefix/bin/vuesp-hub
   Config:  $env_file
   Data:    $data_dir
-  URL:     http://${host:-127.0.0.1}:${port:-3005}
+  URL:     http://${host:-127.0.0.1}:${port:-8888}
   Logs:    journalctl -u vuesp-hub -f
 
 EOF

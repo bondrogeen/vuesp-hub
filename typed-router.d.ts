@@ -101,13 +101,6 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
-    '/automations/': RouteRecordInfo<
-      '/automations/',
-      '/automations',
-      Record<never, never>,
-      Record<never, never>,
-      | never
-    >,
     '/cloud': RouteRecordInfo<
       '/cloud',
       '/cloud',
@@ -213,6 +206,55 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/voice/asr': RouteRecordInfo<
+      '/voice/asr',
+      '/voice/asr',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/voice/debug': RouteRecordInfo<
+      '/voice/debug',
+      '/voice/debug',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/voice/devices': RouteRecordInfo<
+      '/voice/devices',
+      '/voice/devices',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/voice/llm': RouteRecordInfo<
+      '/voice/llm',
+      '/voice/llm',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/voice/models': RouteRecordInfo<
+      '/voice/models',
+      '/voice/models',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/voice/settings': RouteRecordInfo<
+      '/voice/settings',
+      '/voice/settings',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/voice/tts': RouteRecordInfo<
+      '/voice/tts',
+      '/voice/tts',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
   }
 
   /**
@@ -301,14 +343,6 @@ declare module 'vue-router/auto-routes' {
     'frontend/pages/auth/two-step-verification.vue': {
       routes:
         | '/auth/two-step-verification'
-      views:
-        | never
-      pathParamNames:
-        | never
-    }
-    'frontend/pages/automations/index.vue': {
-      routes:
-        | '/automations/'
       views:
         | never
       pathParamNames:
@@ -429,6 +463,62 @@ declare module 'vue-router/auto-routes' {
     'frontend/pages/voice/index.vue': {
       routes:
         | '/voice/'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'frontend/pages/voice/asr.vue': {
+      routes:
+        | '/voice/asr'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'frontend/pages/voice/debug.vue': {
+      routes:
+        | '/voice/debug'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'frontend/pages/voice/devices.vue': {
+      routes:
+        | '/voice/devices'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'frontend/pages/voice/llm.vue': {
+      routes:
+        | '/voice/llm'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'frontend/pages/voice/models.vue': {
+      routes:
+        | '/voice/models'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'frontend/pages/voice/settings.vue': {
+      routes:
+        | '/voice/settings'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'frontend/pages/voice/tts.vue': {
+      routes:
+        | '/voice/tts'
       views:
         | never
       pathParamNames:

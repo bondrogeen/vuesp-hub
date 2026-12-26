@@ -38,17 +38,41 @@ import { socketSerial } from '@server/modules/serial/sockets/serial.ts';
 import { createMobileRouter } from '@server/modules/mobile/api/mobileRoutes.ts';
 import { createVoiceRouter } from '@server/modules/voice/routes.ts';
 import { attachVoiceWebSocket, type IVoiceWebSocketProxy } from '@server/modules/voice/wsProxy.ts';
+import { createVoiceDeviceBridge, type IVoiceDeviceBridge } from '@server/modules/voice/deviceBridge.ts';
+import { createVoiceSettings, type IVoiceSettingsBackend } from '@server/modules/voice/settings.ts';
+import { createVoiceModelManager } from '@server/modules/voice/modelManager.ts';
+import { createVoiceProfilesStore, type IVoiceProfilesBackend } from '@server/modules/voice/profilesStore.ts';
+import { createVoiceSessionRegistry } from '@server/modules/voice/sessionRegistry.ts';
+import { createVoiceTraceStore } from '@server/modules/voice/trace.ts';
+import { createVoiceDeps } from '@server/modules/voice/routes.ts';
 import type { TModuleHost } from '@server/module-host/moduleHost.ts';
 import type { TModuleCatalog } from '@server/modules/modules/application/moduleCatalog.ts';
 
-const defaultPort = 3005;
+const defaultPort = 8888;
 const defaultHost = '127.0.0.1';
 
-const isInvalidJsonError = (error: unknown): boolean => {
+export const VOICE_LAB_JSON_LIMIT = '15mb';
+
+export const isInvalidJsonError = (error: unknown): boolean => {
   if (typeof error !== 'object' || error === null) return false;
   const candidate = error as { status?: unknown; type?: unknown };
   if (candidate.status !== 400) return false;
   return candidate.type === 'entity.parse.failed' || error instanceof SyntaxError;
+};
+
+export const isPayloadTooLargeError = (error: unknown): boolean => {
+  if (typeof error !== 'object' || error === null) return false;
+  const candidate = error as { status?: unknown; type?: unknown };
+  return candidate.status === 413 || candidate.type === 'entity.too.large';
+};
+
+export const createJsonBodyParser = () => {
+  const jsonDefault = express.json();
+  const jsonLab = express.json({ limit: VOICE_LAB_JSON_LIMIT });
+  return (request: Request, response: Response, next: NextFunction): void => {
+    const parser = request.path.startsWith('/api/v1/voice/lab/') ? jsonLab : jsonDefault;
+    parser(request, response, next);
+  };
 };
 
 interface ISettingsStore {
@@ -63,6 +87,9 @@ interface ServerOptions {
   deviceDiscovery?: DeviceDiscovery;
   storeModel: TStoreModelFactory;
   serialSettingsStore: ISettingsStore;
+  voiceSettingsStore?: IVoiceSettingsBackend;
+  voiceProfilesStore?: IVoiceProfilesBackend;
+  dataDirectory?: string;
   auth?: IAuthService;
   access?: IAccessRepository;
   cloud?: ICloudService;
@@ -92,6 +119,9 @@ export const server = ({
   deviceDiscovery,
   storeModel,
   serialSettingsStore,
+  voiceSettingsStore,
+  voiceProfilesStore,
+  dataDirectory,
   auth,
   access,
   cloud,
@@ -119,8 +149,50 @@ export const server = ({
   let phoneSocket: IPhoneSocketHandle | undefined;
   let detachDeviceSocket: (() => void) | undefined;
   let voiceProxy: IVoiceWebSocketProxy | undefined;
+  let voiceDeviceBridge: IVoiceDeviceBridge | undefined;
+  let voiceReloadTimer: ReturnType<typeof setTimeout> | undefined;
   let beaconSocket: ReturnType<typeof dgram.createSocket> | undefined;
   let beaconTimer: ReturnType<typeof setInterval> | undefined;
+  const voiceSettings = createVoiceSettings(voiceSettingsStore ? { store: voiceSettingsStore } : {});
+  const voiceModelManager = createVoiceModelManager({ dataDirectory, settings: voiceSettings });
+  const voiceProfiles = createVoiceProfilesStore({
+    ...(voiceProfilesStore ? { store: voiceProfilesStore } : {}),
+    defaultSettings: () => voiceSettings.get(),
+  });
+  const voiceSessions = createVoiceSessionRegistry();
+  const voiceTrace = createVoiceTraceStore();
+  const voiceDeps = objects && actions
+    ? createVoiceDeps({ objects, actions, storeModel, ...(logical ? { logical } : {}) })
+    : undefined;
+  const voiceOptions = {
+    settings: voiceSettings,
+    profilesStore: voiceProfiles,
+    sessions: voiceSessions,
+    trace: voiceTrace,
+    ...(voiceDeps ? { deps: voiceDeps } : {}),
+  };
+  if (voiceDeps) {
+    // Attach to the runtime before host start() so `/esp` open and voice
+    // frames are observed by the bridge.
+    voiceDeviceBridge = createVoiceDeviceBridge({ runtime: deviceRuntime, voice: voiceOptions });
+  }
+  const scheduleVoiceReload = (): void => {
+    if (voiceReloadTimer) clearTimeout(voiceReloadTimer);
+    voiceReloadTimer = setTimeout(() => {
+      voiceReloadTimer = undefined;
+      try {
+        voiceDeviceBridge?.reload();
+      } catch (error) {
+        console.error('Voice device bridge reload failed:', error);
+      }
+      try {
+        voiceProxy?.reload();
+      } catch (error) {
+        console.error('Voice proxy reload failed:', error);
+      }
+    }, 50);
+    voiceReloadTimer.unref?.();
+  };
 
   const createExpress = async () => {
     await getDeviceModel();
@@ -130,7 +202,7 @@ export const server = ({
       applySecurityHeaders((name, value) => response.setHeader(name, value));
       next();
     });
-    app.use(express.json());
+    app.use(createJsonBodyParser());
     if (moduleHost) {
       app.get(MODULE_FRAME_PATH, (_request: Request, response: Response) => {
         response.setHeader('Content-Security-Policy', MODULE_FRAME_CSP);
@@ -194,7 +266,10 @@ export const server = ({
     httpServer = createServer(app);
     // Cross-origin WebSocket upgrades are not used by the hub itself.
     // Socket.IO must not destroy unrelated upgrade paths such as /ws/voice.
-    voiceProxy = attachVoiceWebSocket(httpServer, auth ? { auth } : {});
+    voiceProxy = attachVoiceWebSocket(httpServer, {
+      ...(auth ? { auth } : {}),
+      voice: voiceOptions,
+    });
     const socketOptions = { cors: { origin: '*', methods: ['GET', 'POST'] }, destroyUpgrade: false };
     ioDevice = new Server(httpServer, { path: '/ws/device/', ...socketOptions });
     ioSerial = new Server(httpServer, { path: '/ws/serial/', ...socketOptions });
@@ -273,6 +348,12 @@ export const server = ({
       objects,
       actions,
       logical,
+      voiceSettings,
+      voiceModels: voiceModelManager,
+      voiceProfiles,
+      voiceSessions,
+      voiceTrace,
+      dataDirectory,
       history,
       automation,
       scripts,
@@ -281,6 +362,7 @@ export const server = ({
       update,
       adapters,
       ...(onDesktopUpdateInstalled ? { onDesktopUpdateInstalled } : {}),
+      onVoiceReload: scheduleVoiceReload,
     });
     // Mobile LAN access has its own long-lived token and must be mounted
     // before the admin-session middleware for /api/v1.
@@ -289,8 +371,8 @@ export const server = ({
     // short-lived token scoped to their own module id.
     if (moduleHost) app.use('/api/v1/modules', createModuleProxyRouter({ moduleHost, auth }));
     // Voice MCP has its own Bearer token (or requires an explicit
-    // VUESP_VOICE_ALLOW_OPEN=1) and is called by the GigaEdge gateway, not by
-    // a browser session.
+    // VUESP_VOICE_ALLOW_OPEN=1) and is called by external Assist clients,
+    // not by a browser session.
     if (objects && actions) app.use('/api/v1/voice', createVoiceRouter({ objects, actions, storeModel, ...(logical ? { logical } : {}) }));
     if (auth) {
       // One guard chain for every authenticated surface: Origin check, session
@@ -345,6 +427,10 @@ export const server = ({
     app.use((error: unknown, request: Request, response: Response, next: NextFunction) => {
       if (response.headersSent) {
         next(error);
+        return;
+      }
+      if (isPayloadTooLargeError(error)) {
+        response.status(413).json({ error: 'Payload too large' });
         return;
       }
       if (isInvalidJsonError(error)) {
@@ -418,6 +504,8 @@ export const server = ({
     });
 
   const closeExpress = async () => {
+    if (voiceReloadTimer) clearTimeout(voiceReloadTimer);
+    voiceReloadTimer = undefined;
     if (beaconTimer) clearInterval(beaconTimer);
     beaconTimer = undefined;
     if (beaconSocket) {
@@ -432,6 +520,8 @@ export const server = ({
     detachDeviceSocket = undefined;
     voiceProxy?.close();
     voiceProxy = undefined;
+    voiceDeviceBridge?.close();
+    voiceDeviceBridge = undefined;
     if (phoneSocket) {
       try {
         await phoneSocket.close();

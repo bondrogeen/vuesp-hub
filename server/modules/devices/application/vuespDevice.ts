@@ -9,7 +9,7 @@ interface WebSocketClient {
   readyState: number;
   binaryType: string;
   on(event: string, listener: (...args: unknown[]) => void): this;
-  send(data: WebSocket.RawData): void;
+  send(data: WebSocket.RawData | string | Uint8Array, options?: { binary?: boolean }): void;
   close(): void;
   terminate(): void;
 }
@@ -76,6 +76,26 @@ const basicAuthHeader = (username: string, password: string) =>
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
+
+type TMessageData = WebSocket.RawData | string;
+
+const toBytes = (message: TMessageData): Buffer => {
+  if (typeof message === 'string') return Buffer.from(message, 'utf8');
+  if (Buffer.isBuffer(message)) return message;
+  if (Array.isArray(message)) return Buffer.concat(message);
+  if (message instanceof ArrayBuffer) return Buffer.from(new Uint8Array(message));
+  const candidate: unknown = message;
+  if (ArrayBuffer.isView(candidate)) {
+    return Buffer.from(candidate.buffer, candidate.byteOffset, candidate.byteLength);
+  }
+  return Buffer.alloc(0);
+};
+
+const toArrayBuffer = (bytes: Buffer): ArrayBuffer => {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+};
 
 
 const createHttpClient = (username: string, password: string): HttpClient => {
@@ -427,18 +447,33 @@ class VuespDevice extends EventEmitter {
     }
   }
 
-  #onMessage(ws: WebSocketClient, message: WebSocket.RawData) {
+  #onMessage(ws: WebSocketClient, message: TMessageData, isBinary?: boolean) {
     if (ws !== this.#ws) return;
     this.#time = new Date().getTime();
     this.#onEvent('raw', message);
-    if (!(message instanceof ArrayBuffer)) return;
 
-    if (!this.#protocolReady) {
-      if (this.#pendingFrames.length < 64) this.#pendingFrames.push(message.slice(0));
+    const bytes = toBytes(message);
+    // Old callers/tests may omit the flag; strings were never binary frames.
+    const binary = isBinary === undefined ? typeof message !== 'string' : isBinary;
+    if (!binary) {
+      const text = typeof message === 'string' ? message : bytes.toString('utf8');
+      this.#onEvent('voice-text', { text });
+      return;
+    }
+    if (bytes.length > 0 && bytes[0] === 0xFF) {
+      if (bytes.length >= 2 && bytes[1] === 0x01) {
+        this.#onEvent('voice-audio', { audio: Buffer.from(bytes.subarray(2)) });
+      }
       return;
     }
 
-    this.#decodeFrame(message);
+    const frame = toArrayBuffer(bytes);
+    if (!this.#protocolReady) {
+      if (this.#pendingFrames.length < 64) this.#pendingFrames.push(frame);
+      return;
+    }
+
+    this.#decodeFrame(frame);
   }
 
   #decodeFrame(message: ArrayBuffer) {
@@ -544,7 +579,11 @@ class VuespDevice extends EventEmitter {
       this.#ws = ws;
       ws.binaryType = 'arraybuffer';
       ws.on('open', event => this.#onOpen(ws, event as Event));
-      ws.on('message', message => this.#onMessage(ws, message as WebSocket.RawData));
+      ws.on('message', (message, isBinary) => this.#onMessage(
+        ws,
+        message as TMessageData,
+        isBinary === undefined ? undefined : Boolean(isBinary),
+      ));
       ws.on('close', (code, reason) => this.#onClose(ws, code as number, reason as Buffer));
       ws.on('error', error => this.#onError(ws, error as Error));
       if (!this.#interval) this.#interval = setInterval(this.#onPing.bind(this), 1000);
@@ -627,6 +666,28 @@ class VuespDevice extends EventEmitter {
       }
     }
     return false;
+  }
+
+  sendText(text: string): boolean {
+    const ws = this.#ws;
+    if (!this.#isConnect || !ws || ws.readyState !== 1) return false;
+    try {
+      ws.send(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  sendBinary(data: Buffer | Uint8Array): boolean {
+    const ws = this.#ws;
+    if (!this.#isConnect || !ws || ws.readyState !== 1) return false;
+    try {
+      ws.send(data, { binary: true });
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 

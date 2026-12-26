@@ -5,7 +5,6 @@ export const ACCESS_PAGES = [
   'devices',
   'areas',
   'panels',
-  'automations',
   'scripts',
   'system',
   'modbus',

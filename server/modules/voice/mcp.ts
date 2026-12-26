@@ -290,12 +290,26 @@ const callTool = async (
   });
 };
 
-const toolsList = (): Array<Record<string, unknown>> =>
+export interface IVoiceToolDescription {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+const toolsList = (): IVoiceToolDescription[] =>
   Object.entries(TOOLS).map(([name, definition]) => ({
     name,
     description: definition.description,
     inputSchema: { type: 'object', properties: { ...TARGET, ...definition.extra } },
   }));
+
+export const listVoiceTools = (): IVoiceToolDescription[] => toolsList();
+
+export const callVoiceTool = (
+  name: string,
+  args: Record<string, unknown>,
+  deps: IMcpDeps,
+): Promise<string> => callTool(name, args, deps);
 
 export const handleMcpMessage = async (
   message: Record<string, unknown>,

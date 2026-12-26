@@ -1,5 +1,6 @@
 import type {
-  ILogicalDevice,
+  ILogicalCapability,
+  ILogicalCapabilityState,
   ILogicalDeviceGroup,
   ILogicalDeviceView,
   ILogicalRawDevice,
@@ -7,6 +8,8 @@ import type {
   ILogicalRawEntityOption,
   ILogicalValueLabels,
   TLogicalBindingProvider,
+  TLogicalStateStatus,
+  TLogicalStatusTone,
 } from '@/types';
 
 const CYRILLIC_TO_LATIN: Record<string, string> = {
@@ -128,6 +131,51 @@ export const formatLogicalValue = (value: unknown, labels: ILogicalValueLabels):
   }
 };
 
+export const formatLogicalCapabilityValue = (
+  capability: ILogicalCapability,
+  state: ILogicalCapabilityState | undefined,
+  labels: ILogicalValueLabels,
+): string => {
+  if (!state) return labels.unknown ?? labels.empty ?? '—';
+  if (capability.type === 'on_off') return toLogicalOn(state.value) ? labels.on : labels.off;
+  const value = formatLogicalValue(state.display ?? state.value, labels);
+  return capability.unit ? `${value} ${capability.unit}` : value;
+};
+
+export const logicalStatusTone = (status: TLogicalStateStatus): TLogicalStatusTone => {
+  if (status === 'live') return 'green';
+  if (status === 'stale') return 'amber';
+  if (status === 'error') return 'red';
+  return 'gray';
+};
+
+export const parseOptionalLogicalNumber = (value: string): number | undefined => {
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : undefined;
+};
+
+export const matchesLogicalDeviceSearch = (device: ILogicalDeviceView, query: string): boolean => {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!terms.length) return true;
+
+  const haystack = [
+    device.name,
+    device.logicalId,
+    device.area ?? '',
+    device.parentName ?? '',
+    device.parentDeviceId ?? '',
+    ...device.aliases,
+    ...device.capabilities.flatMap(capability => [capability.key, capability.name]),
+    ...device.bindings.flatMap(binding => [binding.capabilityKey, binding.entityKey, binding.deviceId]),
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  return terms.every(term => haystack.includes(term));
+};
+
 export const groupLogicalDevices = (devices: ILogicalDeviceView[]): ILogicalDeviceGroup[] => {
   const groups = new Map<string, ILogicalDeviceGroup>();
 
@@ -177,21 +225,4 @@ export const buildRawEntityOptions = (devices: ILogicalRawDevice[]): ILogicalRaw
     })),
   );
 
-export const toLogicalDevicePayload = (device: ILogicalDeviceView): ILogicalDevice => ({
-  logicalId: device.logicalId,
-  name: device.name,
-  area: device.area,
-  aliases: [...device.aliases],
-  icon: device.icon,
-  parentDeviceId: device.parentDeviceId,
-  capabilities: device.capabilities.map(capability => ({
-    ...capability,
-    items: capability.items?.map(item => ({ ...item })),
-  })),
-  bindings: device.bindings.map(binding => ({
-    ...binding,
-    transform: binding.transform ? { ...binding.transform } : undefined,
-  })),
-  expose: { ...device.expose },
-  source: device.source,
-});
+

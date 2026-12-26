@@ -1,8 +1,10 @@
 <template>
   <div>
+    <VoiceSectionNav />
+
     <div class="mb-6">
       <h1>{{ t('voice.title') }}</h1>
-      <p class="mt-2 max-w-2xl text-sm text-gray-dark-25 dark:text-gray-main">{{ t('voice.subtitle') }}</p>
+      <p class="mt-2 max-w-2xl text-sm text-gray-dark-30 dark:text-gray-light-10">{{ t('voice.subtitle') }}</p>
     </div>
 
     <VCard class="mb-4">
@@ -17,10 +19,20 @@
             <span class="size-2 rounded-full" :class="statusDotClass" />
             {{ statusLabel }}
           </span>
-          <span v-if="isTalking" class="text-xs text-gray-dark-25 dark:text-gray-main">{{ t('voice.releaseHint') }}</span>
+          <span v-if="isTalking" class="text-xs text-gray-dark-30 dark:text-gray-light-10">{{ t('voice.releaseHint') }}</span>
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
+          <VButton
+            v-if="showCancel"
+            type="icon"
+            color="gray"
+            :title="t('voice.cancel')"
+            :aria-label="t('voice.cancel')"
+            @click="cancelTurn"
+          >
+            <VIcon name="close" class="size-4" />
+          </VButton>
           <VButton v-if="audioBlocked" color="blue" size="sm" @click="enableSound">
             <VIcon name="speaker" class="mr-1 size-4" />
             {{ t('voice.enableSound') }}
@@ -36,7 +48,7 @@
 
     <VCard class="mb-4">
       <div ref="feed" class="h-[22rem] space-y-3 overflow-y-auto pr-1" aria-live="polite">
-        <p v-if="!messages.length" class="py-16 text-center text-sm text-gray-dark-25 dark:text-gray-main">
+        <p v-if="!messages.length" class="py-16 text-center text-sm text-gray-dark-30 dark:text-gray-light-10">
           {{ t('voice.empty') }}
         </p>
         <div
@@ -76,7 +88,7 @@
             <VIcon :name="isTalking ? 'stop-circle' : 'speaker'" class="size-5" />
             {{ isTalking ? t('voice.talking') : t('voice.talk') }}
           </button>
-          <p class="text-xs leading-relaxed text-gray-dark-25 dark:text-gray-main">{{ t('voice.talkHint') }}</p>
+          <p class="text-xs leading-relaxed text-gray-dark-30 dark:text-gray-light-10">{{ t('voice.talkHint') }}</p>
         </div>
 
         <form class="flex flex-col gap-2 sm:flex-row" @submit.prevent="sendText">
@@ -105,17 +117,20 @@ import { useI18n } from 'vue-i18n';
 
 import { VButton, VCard, VIcon } from 'vuesp-components/components';
 
+import VoiceSectionNav from '@/components/voice/VoiceSectionNav.vue';
+import { VOICE_INPUT_SAMPLE_RATE as INPUT_SAMPLE_RATE, resampleTo16k } from '@/utils/voiceAudio.ts';
 import type { IVoiceMessage, TVoiceMessageRole, TVoiceStatus } from './types.ts';
 
 const TTS_SAMPLE_RATE = 24_000;
-const INPUT_SAMPLE_RATE = 16_000;
 const FRAME_SAMPLES = 1_600; // 100 ms at 16 kHz
+const WEB_DEVICE_ID_KEY = 'vuesp-voice-web-device-id';
+const WEB_DEVICE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const PROCESSOR_BUFFER_SIZE = 2_048;
 const RECONNECT_BASE_MS = 1_000;
 const RECONNECT_MAX_MS = 10_000;
 const MAX_MESSAGES = 100;
 
-const { t } = useI18n();
+const { t, te } = useI18n();
 const textInputId = useId();
 const feed = useTemplateRef<HTMLElement>('feed');
 
@@ -190,6 +205,7 @@ const statusDotClass = computed(() => {
 const canTalk = computed(() => socketOpen.value && modelReady.value && status.value !== 'error');
 const inputDisabled = computed(() => !socketOpen.value || !modelReady.value || status.value === 'error');
 const canSendText = computed(() => !inputDisabled.value && textInput.value.trim().length > 0);
+const showCancel = computed(() => status.value === 'thinking' || status.value === 'speaking');
 
 const roleLabel = (role: TVoiceMessageRole): string => {
   if (role === 'request') return t('voice.requestLabel');
@@ -303,7 +319,45 @@ const handleTtsBinary = (buffer: ArrayBuffer): void => {
   }
 };
 
-const handleGatewayText = (raw: string): void => {
+const getWebDeviceId = (): string => {
+  try {
+    const existing = localStorage.getItem(WEB_DEVICE_ID_KEY);
+    if (existing && WEB_DEVICE_ID_PATTERN.test(existing)) return existing;
+    const uuid = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    const id = `web:${uuid}`;
+    localStorage.setItem(WEB_DEVICE_ID_KEY, id);
+    return id;
+  } catch {
+    return `web:${Date.now().toString(36)}`;
+  }
+};
+
+const sendHello = (ws: WebSocket): void => {
+  ws.send(JSON.stringify({
+    type: 'hello',
+    protocol: 2,
+    deviceId: getWebDeviceId(),
+    deviceKind: 'web',
+    model: 'vuesp-hub-web',
+    name: 'Веб-интерфейс',
+    capabilities: {
+      audio: {
+        input: { format: 'pcm16', sampleRate: INPUT_SAMPLE_RATE },
+        output: {
+          format: 'pcm16',
+          sampleRates: [8000, 16_000, 22_050, 24_000, 44_100, 48_000],
+        },
+      },
+      tts: { local: false },
+      display: { text: true },
+      transport: 'web',
+    },
+  }));
+};
+
+const handleServerText = (raw: string): void => {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -332,6 +386,12 @@ const handleGatewayText = (raw: string): void => {
   if (parsed.type === 'answer') {
     const text = typeof parsed.text === 'string' ? parsed.text : '';
     if (text) addMessage('answer', text);
+    const answerTts = parsed.tts === 'client' || parsed.tts === 'none' ? parsed.tts : 'hub';
+    if (answerTts !== 'hub') {
+      ttsEnded = true;
+      if (socketOpen.value) status.value = modelReady.value ? 'ready' : 'loading';
+      return;
+    }
     if (activeSources === 0 && ttsEnded && status.value !== 'speaking') {
       if (socketOpen.value) status.value = modelReady.value ? 'ready' : 'loading';
     }
@@ -352,30 +412,16 @@ const handleGatewayText = (raw: string): void => {
     return;
   }
   if (parsed.type === 'error') {
-    const message = typeof parsed.message === 'string' && parsed.message.trim()
-      ? parsed.message.trim()
-      : t('voice.errors.invalidMessage');
+    const code = typeof parsed.code === 'string' && parsed.code.trim() ? parsed.code.trim() : '';
+    const codeKey = code ? `voice.errors.${code}` : '';
+    const rawMessage = typeof parsed.message === 'string' ? parsed.message.trim() : '';
+    const message = codeKey && te(codeKey)
+      ? t(codeKey)
+      : rawMessage || t('voice.errors.invalidMessage');
     addOnce('error', message);
     modelReady.value = false;
     status.value = 'error';
   }
-};
-
-const resampleTo16k = (input: Float32Array, inputRate: number): Float32Array => {
-  if (inputRate === INPUT_SAMPLE_RATE) return input;
-  const ratio = inputRate / INPUT_SAMPLE_RATE;
-  const length = Math.floor(input.length / ratio);
-  if (length <= 0) return new Float32Array(0);
-  const output = new Float32Array(length);
-  for (let index = 0; index < length; index += 1) {
-    const position = index * ratio;
-    const low = Math.floor(position);
-    const fraction = position - low;
-    const first = input[low] ?? 0;
-    const second = input[Math.min(low + 1, input.length - 1)] ?? first;
-    output[index] = first + (second - first) * fraction;
-  }
-  return output;
 };
 
 const sendPcmFrame = (samples: ArrayLike<number>): void => {
@@ -491,12 +537,27 @@ const startMicrophone = async (): Promise<void> => {
   }
 };
 
+const sendCancel = (): void => {
+  const ws = socket;
+  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'cancel' }));
+};
+
+const cancelTurn = (): void => {
+  sendCancel();
+  cleanupAudio();
+  if (socketOpen.value) status.value = modelReady.value ? 'ready' : 'loading';
+};
+
 const startTalking = (): void => {
   if (!canTalk.value || talkActive) return;
+  const ws = socket;
+  if (status.value === 'thinking' || status.value === 'speaking') {
+    sendCancel();
+    cleanupAudio();
+  }
   talkActive = true;
   isTalking.value = true;
   void ensureOutputContext();
-  const ws = socket;
   if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'activate' }));
   status.value = 'listening';
   void startMicrophone();
@@ -571,11 +632,17 @@ const connect = (): void => {
     socketOpen.value = true;
     reconnectAttempt = 0;
     status.value = 'loading';
+    try {
+      sendHello(ws);
+    } catch {
+      status.value = 'error';
+      addOnce('error', t('voice.errors.connection'));
+    }
   };
   ws.onmessage = (event: MessageEvent) => {
     if (socket !== ws) return;
     if (typeof event.data === 'string') {
-      handleGatewayText(event.data);
+      handleServerText(event.data);
       return;
     }
     if (event.data instanceof ArrayBuffer) {

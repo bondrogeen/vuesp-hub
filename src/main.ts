@@ -24,7 +24,7 @@ interface IDesktopSettings {
 }
 
 const DEFAULT_HOST = '127.0.0.1';
-const DEFAULT_PORT = 3005;
+const DEFAULT_PORT = 8888;
 const SHUTDOWN_TIMEOUT_MS = 5000;
 
 const appPath = app.getAppPath();
@@ -53,6 +53,8 @@ const createHubInstance = () => {
     closeDeviceModel,
     storeModel,
     serialSettingsStore: new Store<Record<string, unknown>>(),
+    voiceSettingsStore: new Store<Record<string, unknown>>({ name: 'voice' }),
+    voiceProfilesStore: new Store<Record<string, unknown>>({ name: 'voice-profiles' }),
     scriptRunnerPath,
     auth: createAuthService({ dataDirectory }),
     access: createJsonAccessRepository({ dataDirectory }),

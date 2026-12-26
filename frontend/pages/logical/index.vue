@@ -40,43 +40,87 @@
       <VEmptyState :title="t('logical.emptyTitle')" :description="t('logical.emptyHint')" icon="bulb" />
     </VCard>
 
-    <div v-else-if="devices.length" class="space-y-6">
-      <section v-for="group in groups" :key="group.key">
-        <header class="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 class="text-lg font-semibold text-gray-dark-40 dark:text-white">{{ groupLabel(group) }}</h2>
-          <span class="text-xs text-gray-dark-25 dark:text-gray-main">
-            {{ t('logical.devicesCount', { count: group.devices.length }) }}
-          </span>
-        </header>
+    <div v-else-if="devices.length" class="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      <section :class="isDetailOpen ? 'hidden lg:col-span-5 lg:block' : 'lg:col-span-5'">
+        <div class="mb-3 space-y-2">
+          <div class="flex items-center gap-2">
+            <div class="min-w-0 flex-1">
+              <VTextField
+                v-model="searchQuery"
+                icon="search"
+                hide-message
+                :label="t('logical.searchLabel')"
+                :placeholder="t('logical.searchPlaceholder')"
+              />
+            </div>
+            <VButton
+              v-if="hasActiveFilters"
+              type="icon"
+              color="gray"
+              variant="outline"
+              :title="t('logical.filters.reset')"
+              :aria-label="t('logical.filters.reset')"
+              @click="resetFilters"
+            >
+              <VIcon name="close" class="size-4" />
+            </VButton>
+          </div>
 
-        <div class="grid grid-cols-1 gap-4 xl:grid-cols-2">
-          <LogicalDeviceCard
-            v-for="device in group.devices"
-            :key="device.logicalId"
-            :device="device"
-            :busy-capability-key="actionBusy?.logicalId === device.logicalId ? actionBusy.capabilityKey : undefined"
-            :is-expose-busy="exposeBusyId === device.logicalId"
-            @edit="openEdit"
-            @remove="requestRemove"
-            @expose="onExposeChange"
-            @action="onDeviceAction"
-          />
+          <div class="grid grid-cols-1 gap-2" :class="hasAreaFilter ? 'sm:grid-cols-2' : ''">
+            <VSelect
+              :model-value="sourceFilterLabel"
+              :items="sourceFilterOptions"
+              hide-message
+              :label="t('logical.filters.source')"
+              @change="onSourceFilterChange"
+            />
+            <VSelect
+              v-if="hasAreaFilter"
+              :model-value="areaFilterLabel"
+              :items="areaFilterOptions"
+              hide-message
+              :label="t('logical.filters.area')"
+              @change="onAreaFilterChange"
+            />
+          </div>
         </div>
+
+        <LogicalDeviceList
+          v-if="groups.length"
+          :groups="groups"
+          :selected-id="selectedLogicalId"
+          :action-busy="actionBusy"
+          @select="onSelectDevice"
+          @action="onDeviceAction"
+        />
+
+        <VCard v-else variant="glass" padding="lg">
+          <VEmptyState :title="t('logical.filterEmptyTitle')" :description="t('logical.filterEmptyHint')" icon="filter" />
+        </VCard>
+      </section>
+
+      <section :class="isDetailOpen ? 'lg:col-span-7' : 'hidden lg:col-span-7 lg:block'">
+        <LogicalDeviceDetail
+          v-if="isDetailOpen && (isCreating || selectedDevice)"
+          :key="isCreating ? 'new' : selectedDevice?.logicalId"
+          :device="isCreating ? null : selectedDevice"
+          :is-create="isCreating"
+          :raw-devices="rawDevices"
+          :is-saving="isSaving"
+          :is-deleting="isDeleting"
+          :save-error="saveError"
+          :action-busy="actionBusy"
+          @close="closeDetail"
+          @save="onSaveDevice"
+          @remove="requestRemove"
+          @action="onDetailAction"
+        />
+
+        <VCard v-else variant="glass" padding="lg">
+          <VEmptyState :title="t('logical.selectTitle')" :description="t('logical.selectHint')" icon="list-check" />
+        </VCard>
       </section>
     </div>
-
-    <DialogLogicalDevice
-      v-if="editorOpen"
-      :key="editorLogicalId ?? 'new'"
-      :device="editorDevice"
-      :raw-devices="rawDevices"
-      :is-saving="isSaving"
-      :save-error="saveError"
-      @close="closeEditor"
-      @save="onSaveDevice"
-      @remove="onRemoveFromEditor"
-      @tested="onTested"
-    />
 
     <VDialog v-if="deleteTarget" :title="t('logical.deleteTitle')" size="sm" @close="closeDelete">
       <p class="text-sm leading-relaxed text-gray-dark-25 dark:text-gray-light-10">
@@ -94,15 +138,20 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { VAlert, VButton, VCard, VDialog, VEmptyState, VIcon } from 'vuesp-components/components';
+import { VAlert, VButton, VCard, VDialog, VEmptyState, VIcon, VSelect, VTextField } from 'vuesp-components/components';
 import { useToast } from 'vuesp-components/composables';
 
-import DialogLogicalDevice from '@/components/logical/DialogLogicalDevice.vue';
-import LogicalDeviceCard from '@/components/logical/LogicalDeviceCard.vue';
+import LogicalDeviceDetail from '@/components/logical/LogicalDeviceDetail.vue';
+import LogicalDeviceList from '@/components/logical/LogicalDeviceList.vue';
 import { api } from '@/utils/helpers.ts';
-import { createLogicalUuid, groupLogicalDevices, toLogicalDevicePayload } from '@/utils/logical.ts';
+import {
+  createLogicalUuid,
+  groupLogicalDevices,
+  matchesLogicalDeviceSearch,
+} from '@/utils/logical.ts';
 import type {
   ILogicalActionResult,
+  ILogicalActionBusy,
   ILogicalCapability,
   ILogicalDevice,
   ILogicalDeviceGroup,
@@ -112,6 +161,8 @@ import type {
   ILogicalRawDevice,
   ILogicalRawResponse,
   ILogicalSyncResponse,
+  ISelectOption,
+  TLogicalSourceFilter,
 } from '@/types';
 
 const POLL_INTERVAL_MS = 2_000;
@@ -131,24 +182,83 @@ const rawErrorMessage = ref('');
 const deleteError = ref('');
 const saveError = ref('');
 const deleteTarget = ref<ILogicalDeviceView | null>(null);
-const actionBusy = ref<{ logicalId: string; capabilityKey: string } | null>(null);
-const exposeBusyId = ref('');
+const actionBusy = ref<ILogicalActionBusy | null>(null);
 
-const editorOpen = ref(false);
-const editorLogicalId = ref<string | null>(null);
+const selectedLogicalId = ref<string | null>(null);
+const isCreating = ref(false);
+
+const searchQuery = ref('');
+const sourceFilter = ref<TLogicalSourceFilter>('all');
+const areaFilter = ref('all');
 
 let activeWrites = 0;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let isUnmounted = false;
 
-const groups = computed<ILogicalDeviceGroup[]>(() => groupLogicalDevices(devices.value));
-
-const editorDevice = computed<ILogicalDeviceView | null>(() => {
-  if (!editorLogicalId.value) return null;
-  return devices.value.find(device => device.logicalId === editorLogicalId.value) ?? null;
+const selectedDevice = computed<ILogicalDeviceView | null>(() => {
+  if (!selectedLogicalId.value) return null;
+  return devices.value.find(device => device.logicalId === selectedLogicalId.value) ?? null;
 });
 
-const groupLabel = (group: ILogicalDeviceGroup): string => group.parentName || t('logical.ungrouped');
+const isDetailOpen = computed(() => isCreating.value || Boolean(selectedDevice.value));
+
+const sourceFilterOptions = computed<ISelectOption<TLogicalSourceFilter>[]>(() => [
+  { name: t('logical.filters.allSources'), value: 'all' },
+  { name: t('logical.source.vuesp'), value: 'vuesp' },
+  { name: t('logical.source.manual'), value: 'manual' },
+]);
+
+const sourceFilterLabel = computed(() =>
+  sourceFilterOptions.value.find(option => option.value === sourceFilter.value)?.name ?? '',
+);
+
+const areas = computed<string[]>(() =>
+  [...new Set(
+    devices.value
+      .map(device => device.area?.trim())
+      .filter((area): area is string => Boolean(area)),
+  )].sort((left, right) => left.localeCompare(right)),
+);
+
+const hasAreaFilter = computed(() => areas.value.length > 0);
+
+const areaFilterOptions = computed<ISelectOption<string>[]>(() => [
+  { name: t('logical.filters.allAreas'), value: 'all' },
+  ...areas.value.map(area => ({ name: area, value: area })),
+]);
+
+const areaFilterLabel = computed(() =>
+  areaFilterOptions.value.find(option => option.value === areaFilter.value)?.name ?? '',
+);
+
+const hasActiveFilters = computed(
+  () => searchQuery.value.trim().length > 0 || sourceFilter.value !== 'all' || areaFilter.value !== 'all',
+);
+
+const filteredDevices = computed(() =>
+  devices.value.filter(device => {
+    const source = device.source ?? 'manual';
+    if (sourceFilter.value !== 'all' && source !== sourceFilter.value) return false;
+    if (areaFilter.value !== 'all' && (device.area?.trim() ?? '') !== areaFilter.value) return false;
+    return matchesLogicalDeviceSearch(device, searchQuery.value);
+  }),
+);
+
+const groups = computed<ILogicalDeviceGroup[]>(() => groupLogicalDevices(filteredDevices.value));
+
+const onSourceFilterChange = (item: ISelectOption<TLogicalSourceFilter>): void => {
+  sourceFilter.value = item.value;
+};
+
+const onAreaFilterChange = (item: ISelectOption<string>): void => {
+  areaFilter.value = item.value;
+};
+
+const resetFilters = (): void => {
+  searchQuery.value = '';
+  sourceFilter.value = 'all';
+  areaFilter.value = 'all';
+};
 
 const beginWrite = (): void => {
   activeWrites += 1;
@@ -252,18 +362,11 @@ const syncVuesp = async (): Promise<void> => {
   }
 };
 
-const notifyActionFailure = (result: ILogicalActionResult): void => {
-  if (!result) return;
-  if (result.status === 'confirmed' || result.status === 'accepted') return;
-  const message = result.error?.message || t(`logical.actionStatus.${result.status}`);
-  if (result.status === 'partial') toast.warning(message);
-  else toast.error(message);
-};
-
-const onDeviceAction = async (
+const runAction = async (
   device: ILogicalDeviceView,
   capability: ILogicalCapability,
   value: boolean,
+  showSuccessToast: boolean,
 ): Promise<void> => {
   if (actionBusy.value) return;
   actionBusy.value = { logicalId: device.logicalId, capabilityKey: capability.key };
@@ -278,7 +381,13 @@ const onDeviceAction = async (
         requestId: createLogicalUuid(),
       }),
     });
-    notifyActionFailure(result);
+    if (result && (result.status === 'confirmed' || result.status === 'accepted')) {
+      if (showSuccessToast) toast.success(t(`logical.actionStatus.${result.status}`));
+    } else if (result) {
+      const message = result.error?.message || t(`logical.actionStatus.${result.status}`);
+      if (result.status === 'partial') toast.warning(message);
+      else toast.error(message);
+    }
     await requestDevices().catch(() => undefined);
   } catch (cause) {
     const message = extractError(cause, t('logical.errors.action'));
@@ -290,59 +399,41 @@ const onDeviceAction = async (
   }
 };
 
-const onExposeChange = async (device: ILogicalDeviceView, value: boolean): Promise<void> => {
-  if (exposeBusyId.value) return;
-  exposeBusyId.value = device.logicalId;
-  beginWrite();
+const onDeviceAction = (device: ILogicalDeviceView, capability: ILogicalCapability, value: boolean): void => {
+  void runAction(device, capability, value, false);
+};
 
-  try {
-    const payload = toLogicalDevicePayload(device);
-    payload.expose = { ...payload.expose, ha: value };
-    const response = await api.put<ILogicalDeviceResponse>(
-      `/logical/devices/${encodeURIComponent(device.logicalId)}`,
-      { body: JSON.stringify(payload) },
-    );
-    if (response?.device) applyDevice(response.device);
-    else devices.value = devices.value.map(item =>
-      item.logicalId === device.logicalId ? { ...item, expose: { ...item.expose, ha: value } } : item,
-    );
-  } catch (cause) {
-    const message = extractError(cause, t('logical.errors.save'));
-    errorMessage.value = message;
-    toast.error(message);
-  } finally {
-    endWrite();
-    exposeBusyId.value = '';
-  }
+const onDetailAction = (device: ILogicalDeviceView, capability: ILogicalCapability, value: boolean): void => {
+  void runAction(device, capability, value, true);
+};
+
+const onSelectDevice = (device: ILogicalDeviceView): void => {
+  saveError.value = '';
+  isCreating.value = false;
+  selectedLogicalId.value = device.logicalId;
 };
 
 const openCreate = (): void => {
   saveError.value = '';
-  editorLogicalId.value = null;
-  editorOpen.value = true;
+  selectedLogicalId.value = null;
+  isCreating.value = true;
 };
 
-const openEdit = (device: ILogicalDeviceView): void => {
-  saveError.value = '';
-  editorLogicalId.value = device.logicalId;
-  editorOpen.value = true;
-};
-
-const closeEditor = (): void => {
+const closeDetail = (): void => {
   if (isSaving.value) return;
-  editorOpen.value = false;
-  editorLogicalId.value = null;
+  selectedLogicalId.value = null;
+  isCreating.value = false;
   saveError.value = '';
 };
 
-const onSaveDevice = async (payload: ILogicalDevice, isCreate: boolean): Promise<void> => {
+const onSaveDevice = async (payload: ILogicalDevice, isCreateMode: boolean): Promise<void> => {
   if (isSaving.value) return;
   isSaving.value = true;
   saveError.value = '';
   beginWrite();
 
   try {
-    const response = isCreate
+    const response = isCreateMode
       ? await api.post<ILogicalDeviceResponse>('/logical/devices', { body: JSON.stringify(payload) })
       : await api.put<ILogicalDeviceResponse>(
           `/logical/devices/${encodeURIComponent(payload.logicalId)}`,
@@ -350,9 +441,9 @@ const onSaveDevice = async (payload: ILogicalDevice, isCreate: boolean): Promise
         );
     if (response?.device) applyDevice(response.device);
     else await requestDevices().catch(() => undefined);
-    editorOpen.value = false;
-    editorLogicalId.value = null;
-    toast.success(isCreate ? t('logical.created', { name: payload.name }) : t('logical.saved', { name: payload.name }));
+    selectedLogicalId.value = response?.device?.logicalId ?? payload.logicalId;
+    isCreating.value = false;
+    toast.success(isCreateMode ? t('logical.created', { name: payload.name }) : t('logical.saved', { name: payload.name }));
   } catch (cause) {
     saveError.value = extractError(cause, t('logical.errors.save'));
   } finally {
@@ -364,12 +455,6 @@ const onSaveDevice = async (payload: ILogicalDevice, isCreate: boolean): Promise
 const requestRemove = (device: ILogicalDeviceView): void => {
   deleteError.value = '';
   deleteTarget.value = device;
-};
-
-const onRemoveFromEditor = (device: ILogicalDeviceView): void => {
-  editorOpen.value = false;
-  editorLogicalId.value = null;
-  requestRemove(device);
 };
 
 const closeDelete = (): void => {
@@ -388,6 +473,10 @@ const confirmDelete = async (): Promise<void> => {
   try {
     await api.delete<void>(`/logical/devices/${encodeURIComponent(target.logicalId)}`);
     devices.value = devices.value.filter(device => device.logicalId !== target.logicalId);
+    if (selectedLogicalId.value === target.logicalId) {
+      selectedLogicalId.value = null;
+      isCreating.value = false;
+    }
     deleteTarget.value = null;
     toast.success(t('logical.removed', { name: target.name }));
   } catch (cause) {
@@ -396,10 +485,6 @@ const confirmDelete = async (): Promise<void> => {
     endWrite();
     isDeleting.value = false;
   }
-};
-
-const onTested = (): void => {
-  void requestDevices().catch(() => undefined);
 };
 
 onMounted(() => {

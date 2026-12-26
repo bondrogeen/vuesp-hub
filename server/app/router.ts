@@ -35,6 +35,16 @@ import type { UpdateManager } from '@server/modules/update/application/updateMan
 import type { AdapterManager } from '@server/modules/adapters/application/adapterManager.ts';
 import { createAdapterRouter } from '@server/modules/adapters/api/adapterRoutes.ts';
 import { createDashboardPreviewRouter } from '@server/modules/dashboardPreview/api/dashboardPreviewRoutes.ts';
+import { createVoiceSettingsRouter } from '@server/modules/voice/settingsRoutes.ts';
+import { createVoiceLabRouter } from '@server/modules/voice/labRoutes.ts';
+import { createVoiceModelRoutes } from '@server/modules/voice/modelRoutes.ts';
+import { createVoiceModelManager, type IVoiceModelManager } from '@server/modules/voice/modelManager.ts';
+import { createVoiceProfilesRouter } from '@server/modules/voice/profileRoutes.ts';
+import { createVoiceTraceRouter } from '@server/modules/voice/traceRoutes.ts';
+import type { IVoiceTraceStore } from '@server/modules/voice/trace.ts';
+import { createVoiceProfilesStore, type IVoiceProfilesStore } from '@server/modules/voice/profilesStore.ts';
+import { createVoiceSessionRegistry, type IVoiceSessionRegistry } from '@server/modules/voice/sessionRegistry.ts';
+import type { IVoiceSettingsFacade } from '@server/modules/voice/settings.ts';
 
 export const createRouter = ({
   getDeviceModel,
@@ -48,6 +58,12 @@ export const createRouter = ({
   objects,
   actions,
   logical,
+  voiceSettings,
+  voiceModels,
+  voiceProfiles,
+  voiceSessions,
+  voiceTrace,
+  dataDirectory,
   history,
   automation,
   scripts,
@@ -56,6 +72,7 @@ export const createRouter = ({
   update,
   adapters,
   onDesktopUpdateInstalled,
+  onVoiceReload,
 }: {
   getDeviceModel: () => Promise<IDeviceRepository>;
   deviceDiscovery?: DeviceDiscovery;
@@ -68,6 +85,12 @@ export const createRouter = ({
   objects?: ObjectRegistry;
   actions?: ActionService;
   logical?: LogicalService;
+  voiceSettings?: IVoiceSettingsFacade;
+  voiceModels?: IVoiceModelManager;
+  voiceProfiles?: IVoiceProfilesStore;
+  voiceSessions?: IVoiceSessionRegistry;
+  voiceTrace?: IVoiceTraceStore;
+  dataDirectory?: string;
   history?: IHistoryStore;
   automation?: AutomationEngine;
   scripts?: ScriptRuntime;
@@ -76,6 +99,7 @@ export const createRouter = ({
   update?: UpdateManager;
   adapters?: AdapterManager;
   onDesktopUpdateInstalled?: () => void;
+  onVoiceReload?: () => void;
 }) => {
   const router = express.Router();
 
@@ -99,6 +123,25 @@ export const createRouter = ({
   router.use('/areas', createAreasRouter(storeModel));
   if (actions) router.use('/actions', createActionsRouter(actions, audit));
   if (logical) router.use('/logical', createLogicalRouter(logical));
+  if (voiceTrace) router.use('/voice/trace', createVoiceTraceRouter({ store: voiceTrace }));
+  if (voiceSettings) {
+    router.use('/voice/settings', createVoiceSettingsRouter({
+      settings: voiceSettings,
+      ...(onVoiceReload ? { onChange: onVoiceReload } : {}),
+    }));
+    router.use('/voice/lab', createVoiceLabRouter({ settings: voiceSettings }));
+    const manager = voiceModels ?? createVoiceModelManager({ dataDirectory, settings: voiceSettings });
+    router.use('/voice/models', createVoiceModelRoutes({ manager }));
+    const profiles = voiceProfiles
+      ?? createVoiceProfilesStore({ defaultSettings: () => voiceSettings.get() });
+    const sessions = voiceSessions ?? createVoiceSessionRegistry();
+    router.use('/voice', createVoiceProfilesRouter({
+      store: profiles,
+      sessions,
+      settings: voiceSettings,
+      ...(onVoiceReload ? { onReload: onVoiceReload } : {}),
+    }));
+  }
   if (history) router.use('/history', createHistoryRouter(history));
   if (automation) {
     router.use('/automations', createRulesRouter(automation, storeModel));

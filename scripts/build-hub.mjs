@@ -96,10 +96,10 @@ npm install -g vuesp-hub
 ## Run
 
 \`\`\`bash
-VUESP_SECRET_KEY="long random passphrase" vuesp-hub --port 3005
+VUESP_SECRET_KEY="long random passphrase" vuesp-hub --port 8888
 \`\`\`
 
-Open http://127.0.0.1:3005 in a browser.
+Open http://127.0.0.1:8888 in a browser.
 
 The master key encrypts device credentials on disk (AES-256-GCM) and is never
 written by the hub. Without it the server still starts, but saving or reading
@@ -108,7 +108,7 @@ device credentials is refused with an explicit error.
 ## Options
 
 - \`--host <address>\` — bind address, default \`127.0.0.1\`
-- \`--port <port>\` — HTTP/Socket.IO port, default \`3005\`
+- \`--port <port>\` — HTTP/Socket.IO port, default \`8888\`
 - \`--data-dir <path>\` — database and settings directory
 - \`--static-dir <path>\` — override the bundled web UI directory
 - \`--script-runner <path>\` — override the script runner process

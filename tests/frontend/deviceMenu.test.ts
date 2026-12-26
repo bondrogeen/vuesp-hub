@@ -19,10 +19,11 @@ test('builds static menu groups with devices list, objects and logical', () => {
 
   assert.deepEqual(
     menu.find(group => group.key === 'services')?.items.map(item => item.path),
-    ['/modbus/', '/automations/', '/system/', '/cloud/', '/dashboard-preview/', '/voice/'],
+    ['/modbus/', '/system/', '/cloud/', '/dashboard-preview/', '/voice/'],
   );
-
   const paths = menu.flatMap(group => group.items.map(item => item.path));
+  assert.equal(paths.includes('/automations/'), false, '/automations/ must not be in the menu');
+
   for (const removed of ['/device/informers/', '/device/raw/']) {
     assert.equal(paths.includes(removed), false, `${removed} must not be in the menu`);
   }

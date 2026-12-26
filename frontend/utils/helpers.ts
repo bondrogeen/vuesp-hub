@@ -25,6 +25,59 @@ const apiErrorKeys: Record<string, string> = {
 const basePath = '/api/v1';
 const headers = { 'Content-Type': 'application/json;charset=utf-8' };
 
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  readonly details?: Record<string, unknown>;
+
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    details?: Record<string, unknown>,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    if (code !== undefined) this.code = code;
+    if (details !== undefined) this.details = details;
+  }
+}
+
+export interface IParsedApiError {
+  message?: string;
+  code?: string;
+  details?: Record<string, unknown>;
+}
+
+export const parseApiErrorBody = (body: unknown): IParsedApiError => {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return {};
+  const record = body as Record<string, unknown>;
+  let message: string | undefined;
+  if (typeof record.error === 'string') {
+    message = record.error;
+  } else if (typeof record.error === 'object' && record.error !== null) {
+    const nested = record.error as { message?: unknown };
+    if (typeof nested.message === 'string') message = nested.message;
+  }
+  const code = typeof record.code === 'string' ? record.code : undefined;
+  const details: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (key === 'error' || key === 'code') continue;
+    details[key] = value;
+  }
+  return {
+    ...(message !== undefined ? { message } : {}),
+    ...(code !== undefined ? { code } : {}),
+    ...(Object.keys(details).length > 0 ? { details } : {}),
+  };
+};
+
+export const translateApiErrorMessage = (message: string): string => {
+  const knownKey = apiErrorKeys[message];
+  return knownKey ? translate(knownKey) : message;
+};
+
 export const apiFetch = async <T>(path: string, init?: RequestInit): Promise<T> => {
   const requestHeaders = new Headers(headers);
   new Headers(init?.headers).forEach((value, key) => requestHeaders.set(key, value));
@@ -41,29 +94,29 @@ export const apiFetch = async <T>(path: string, init?: RequestInit): Promise<T> 
     }
   }
 
+  const errorBody: unknown = response.ok
+    ? null
+    : await response.clone().json().catch(() => null);
+
   if (response.status === 403) {
-    const body = (await response.clone().json().catch(() => null)) as { code?: unknown } | null;
-    if (body?.code === 'PASSWORD_CHANGE_REQUIRED' && typeof window !== 'undefined' && window.location.pathname !== '/auth/change-password/') {
+    const code = typeof errorBody === 'object' && errorBody !== null
+      ? (errorBody as { code?: unknown }).code
+      : undefined;
+    if (code === 'PASSWORD_CHANGE_REQUIRED' && typeof window !== 'undefined' && window.location.pathname !== '/auth/change-password/') {
       window.location.assign('/auth/change-password/');
     }
   }
   if (!response.ok) {
-    let message = response.statusText;
-    try {
-      const body = await response.json();
-      const apiError = typeof body?.error === 'string'
-        ? body.error
-        : typeof body?.error?.message === 'string'
-          ? body.error.message
-          : undefined;
-      if (apiError) {
-        const knownKey = apiErrorKeys[apiError];
-        message = knownKey ? translate(knownKey) : apiError;
-      }
-    } catch {
-      // The response may not contain JSON.
-    }
-    throw new Error(message || translate('errors.requestFailed', { status: response.status }));
+    const parsed = parseApiErrorBody(errorBody);
+    const message = parsed.message
+      ? translateApiErrorMessage(parsed.message)
+      : response.statusText || translate('errors.requestFailed', { status: response.status });
+    throw new ApiError(
+      message,
+      response.status,
+      parsed.code,
+      parsed.details,
+    );
   }
   if (response.status === 204 || response.status === 205) {
     return undefined as T;

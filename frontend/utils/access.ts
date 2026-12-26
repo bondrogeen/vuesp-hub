@@ -4,7 +4,6 @@ export const ACCESS_PAGES = [
   { key: 'dashboard', path: '/dashboard', label: 'access.pages.dashboard' },
   { key: 'devices', path: '/device', label: 'access.pages.devices' },
   { key: 'logical', path: '/logical', label: 'access.pages.logical' },
-  { key: 'automations', path: '/automations', label: 'access.pages.automations' },
   { key: 'scripts', path: '/scripts', label: 'access.pages.scripts' },
   { key: 'system', path: '/system', label: 'access.pages.system' },
   { key: 'modbus', path: '/modbus', label: 'access.pages.modbus' },
