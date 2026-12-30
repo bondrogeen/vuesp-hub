@@ -1,18 +1,18 @@
 <template>
   <div>
-    <div class="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+    <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
       <div>
         <h1>{{ t('logical.title') }}</h1>
-        <p class="mt-2 max-w-2xl text-sm text-gray-dark-25 dark:text-gray-main">{{ t('logical.subtitle') }}</p>
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
-        <VButton color="blue" :loading="isSyncing" :disabled="isSyncing" @click="syncVuesp">
+        <VButton size="sm" color="blue" :loading="isSyncing" :disabled="isSyncing" @click="syncVuesp">
           <VIcon name="search" class="mr-1 size-4" />
           {{ isSyncing ? t('logical.syncing') : t('logical.findVuesp') }}
         </VButton>
         <VButton
           type="icon"
+          size="sm"
           color="gray"
           :loading="isRefreshing"
           :disabled="isRefreshing"
@@ -22,105 +22,114 @@
         >
           <VIcon name="refresh" class="size-4" />
         </VButton>
-        <VButton color="blue" variant="outline" @click="openCreate">
+        <VButton size="sm" color="blue" variant="outline" @click="openCreate">
           <VIcon name="add" class="mr-1 size-4" />
           {{ t('logical.addDevice') }}
         </VButton>
       </div>
     </div>
 
-    <VAlert v-if="errorMessage" variant="error" :title="errorMessage" class="mb-4" />
-    <VAlert v-if="rawErrorMessage" variant="warning" :title="rawErrorMessage" class="mb-4" />
+    <VAlert v-if="errorMessage" variant="error" :title="errorMessage" class="mb-3" />
+    <VAlert v-if="rawErrorMessage" variant="warning" :title="rawErrorMessage" class="mb-3" />
 
-    <div v-if="isLoading" class="py-12 text-center text-sm text-gray-dark-25 dark:text-gray-main">
+    <div v-if="isLoading" class="py-8 text-center text-sm text-gray-dark-25 dark:text-gray-main">
       {{ t('logical.loading') }}
     </div>
 
-    <VCard v-else-if="!devices.length && !errorMessage" variant="glass" padding="lg">
-      <VEmptyState :title="t('logical.emptyTitle')" :description="t('logical.emptyHint')" icon="bulb" />
-    </VCard>
+    <template v-else>
+      <div v-if="isCreating" class="mb-3">
+        <LogicalDeviceDetail
+          key="new"
+          :device="null"
+          :is-create="true"
+          :raw-devices="rawDevices"
+          :is-saving="isSaving"
+          :is-deleting="isDeleting"
+          :save-error="saveError"
+          @close="closeDetail"
+          @save="onSaveDevice"
+        />
+      </div>
 
-    <div v-else-if="devices.length" class="grid grid-cols-1 gap-4 lg:grid-cols-12">
-      <section :class="isDetailOpen ? 'hidden lg:col-span-5 lg:block' : 'lg:col-span-5'">
-        <div class="mb-3 space-y-2">
-          <div class="flex items-center gap-2">
-            <div class="min-w-0 flex-1">
-              <VTextField
-                v-model="searchQuery"
-                icon="search"
-                hide-message
-                :label="t('logical.searchLabel')"
-                :placeholder="t('logical.searchPlaceholder')"
-              />
-            </div>
-            <VButton
-              v-if="hasActiveFilters"
-              type="icon"
-              color="gray"
-              variant="outline"
-              :title="t('logical.filters.reset')"
-              :aria-label="t('logical.filters.reset')"
-              @click="resetFilters"
-            >
-              <VIcon name="close" class="size-4" />
-            </VButton>
-          </div>
-
-          <div class="grid grid-cols-1 gap-2" :class="hasAreaFilter ? 'sm:grid-cols-2' : ''">
-            <VSelect
-              :model-value="sourceFilterLabel"
-              :items="sourceFilterOptions"
-              hide-message
-              :label="t('logical.filters.source')"
-              @change="onSourceFilterChange"
-            />
-            <VSelect
-              v-if="hasAreaFilter"
-              :model-value="areaFilterLabel"
-              :items="areaFilterOptions"
-              hide-message
-              :label="t('logical.filters.area')"
-              @change="onAreaFilterChange"
-            />
-          </div>
+      <div v-if="devices.length">
+        <div class="mb-2 flex flex-wrap items-end gap-2 sm:flex-nowrap">
+          <VTextField
+            v-model="searchQuery"
+            size="sm"
+            icon="search"
+            hide-message
+            class="min-w-0 flex-1"
+            :label="t('logical.searchLabel')"
+            :placeholder="t('logical.searchPlaceholder')"
+          />
+          <VSelect
+            :model-value="sourceFilterLabel"
+            size="sm"
+            :items="sourceFilterOptions"
+            hide-message
+            class="w-full sm:w-48"
+            :label="t('logical.filters.source')"
+            @change="onSourceFilterChange"
+          />
+          <VSelect
+            v-if="hasAreaFilter"
+            :model-value="areaFilterLabel"
+            size="sm"
+            :items="areaFilterOptions"
+            hide-message
+            class="w-full sm:w-48"
+            :label="t('logical.filters.area')"
+            @change="onAreaFilterChange"
+          />
+          <VButton
+            v-if="hasActiveFilters"
+            type="icon"
+            size="sm"
+            color="gray"
+            variant="outline"
+            :title="t('logical.filters.reset')"
+            :aria-label="t('logical.filters.reset')"
+            @click="resetFilters"
+          >
+            <VIcon name="close" class="size-4" />
+          </VButton>
         </div>
 
         <LogicalDeviceList
           v-if="groups.length"
           :groups="groups"
-          :selected-id="selectedLogicalId"
+          :expanded-id="expandedLogicalId"
           :action-busy="actionBusy"
+          @toggle="onToggleDevice"
           @select="onSelectDevice"
           @action="onDeviceAction"
-        />
+        >
+          <template #details="{ device }">
+            <LogicalDeviceDetail
+              :key="device.logicalId"
+              :device="device"
+              :is-create="false"
+              :raw-devices="rawDevices"
+              :is-saving="isSaving"
+              :is-deleting="isDeleting"
+              :save-error="saveError"
+              :embedded="true"
+              @close="closeDetail"
+              @save="onSaveDevice"
+              @remove="requestRemove"
+            />
+          </template>
+        </LogicalDeviceList>
 
         <VCard v-else variant="glass" padding="lg">
           <VEmptyState :title="t('logical.filterEmptyTitle')" :description="t('logical.filterEmptyHint')" icon="filter" />
         </VCard>
-      </section>
+      </div>
 
-      <section :class="isDetailOpen ? 'lg:col-span-7' : 'hidden lg:col-span-7 lg:block'">
-        <LogicalDeviceDetail
-          v-if="isDetailOpen && (isCreating || selectedDevice)"
-          :key="isCreating ? 'new' : selectedDevice?.logicalId"
-          :device="isCreating ? null : selectedDevice"
-          :is-create="isCreating"
-          :raw-devices="rawDevices"
-          :is-saving="isSaving"
-          :is-deleting="isDeleting"
-          :save-error="saveError"
-          :action-busy="actionBusy"
-          @close="closeDetail"
-          @save="onSaveDevice"
-          @remove="requestRemove"
-          @action="onDetailAction"
-        />
-
-        <VCard v-else variant="glass" padding="lg">
-          <VEmptyState :title="t('logical.selectTitle')" :description="t('logical.selectHint')" icon="list-check" />
-        </VCard>
-      </section>
-    </div>
+      <VCard v-else-if="!isCreating && !errorMessage" variant="glass" padding="lg">
+        <VEmptyState :title="t('logical.emptyTitle')" :description="t('logical.emptyHint')" icon="bulb" />
+      </VCard>
+    </template>
 
     <VDialog v-if="deleteTarget" :title="t('logical.deleteTitle')" size="sm" @close="closeDelete">
       <p class="text-sm leading-relaxed text-gray-dark-25 dark:text-gray-light-10">
@@ -184,7 +193,7 @@ const saveError = ref('');
 const deleteTarget = ref<ILogicalDeviceView | null>(null);
 const actionBusy = ref<ILogicalActionBusy | null>(null);
 
-const selectedLogicalId = ref<string | null>(null);
+const expandedLogicalId = ref<string | null>(null);
 const isCreating = ref(false);
 
 const searchQuery = ref('');
@@ -194,13 +203,6 @@ const areaFilter = ref('all');
 let activeWrites = 0;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let isUnmounted = false;
-
-const selectedDevice = computed<ILogicalDeviceView | null>(() => {
-  if (!selectedLogicalId.value) return null;
-  return devices.value.find(device => device.logicalId === selectedLogicalId.value) ?? null;
-});
-
-const isDetailOpen = computed(() => isCreating.value || Boolean(selectedDevice.value));
 
 const sourceFilterOptions = computed<ISelectOption<TLogicalSourceFilter>[]>(() => [
   { name: t('logical.filters.allSources'), value: 'all' },
@@ -366,7 +368,6 @@ const runAction = async (
   device: ILogicalDeviceView,
   capability: ILogicalCapability,
   value: boolean,
-  showSuccessToast: boolean,
 ): Promise<void> => {
   if (actionBusy.value) return;
   actionBusy.value = { logicalId: device.logicalId, capabilityKey: capability.key };
@@ -381,9 +382,7 @@ const runAction = async (
         requestId: createLogicalUuid(),
       }),
     });
-    if (result && (result.status === 'confirmed' || result.status === 'accepted')) {
-      if (showSuccessToast) toast.success(t(`logical.actionStatus.${result.status}`));
-    } else if (result) {
+    if (result && result.status !== 'confirmed' && result.status !== 'accepted') {
       const message = result.error?.message || t(`logical.actionStatus.${result.status}`);
       if (result.status === 'partial') toast.warning(message);
       else toast.error(message);
@@ -400,28 +399,28 @@ const runAction = async (
 };
 
 const onDeviceAction = (device: ILogicalDeviceView, capability: ILogicalCapability, value: boolean): void => {
-  void runAction(device, capability, value, false);
+  void runAction(device, capability, value);
 };
 
-const onDetailAction = (device: ILogicalDeviceView, capability: ILogicalCapability, value: boolean): void => {
-  void runAction(device, capability, value, true);
+const onToggleDevice = (device: ILogicalDeviceView): void => {
+  saveError.value = '';
+  isCreating.value = false;
+  expandedLogicalId.value = expandedLogicalId.value === device.logicalId ? null : device.logicalId;
 };
 
 const onSelectDevice = (device: ILogicalDeviceView): void => {
-  saveError.value = '';
-  isCreating.value = false;
-  selectedLogicalId.value = device.logicalId;
+  onToggleDevice(device);
 };
 
 const openCreate = (): void => {
   saveError.value = '';
-  selectedLogicalId.value = null;
+  expandedLogicalId.value = null;
   isCreating.value = true;
 };
 
 const closeDetail = (): void => {
   if (isSaving.value) return;
-  selectedLogicalId.value = null;
+  expandedLogicalId.value = null;
   isCreating.value = false;
   saveError.value = '';
 };
@@ -441,8 +440,12 @@ const onSaveDevice = async (payload: ILogicalDevice, isCreateMode: boolean): Pro
         );
     if (response?.device) applyDevice(response.device);
     else await requestDevices().catch(() => undefined);
-    selectedLogicalId.value = response?.device?.logicalId ?? payload.logicalId;
-    isCreating.value = false;
+    if (isCreateMode) {
+      isCreating.value = false;
+      expandedLogicalId.value = null;
+    } else {
+      expandedLogicalId.value = response?.device?.logicalId ?? payload.logicalId;
+    }
     toast.success(isCreateMode ? t('logical.created', { name: payload.name }) : t('logical.saved', { name: payload.name }));
   } catch (cause) {
     saveError.value = extractError(cause, t('logical.errors.save'));
@@ -473,8 +476,8 @@ const confirmDelete = async (): Promise<void> => {
   try {
     await api.delete<void>(`/logical/devices/${encodeURIComponent(target.logicalId)}`);
     devices.value = devices.value.filter(device => device.logicalId !== target.logicalId);
-    if (selectedLogicalId.value === target.logicalId) {
-      selectedLogicalId.value = null;
+    if (expandedLogicalId.value === target.logicalId) {
+      expandedLogicalId.value = null;
       isCreating.value = false;
     }
     deleteTarget.value = null;

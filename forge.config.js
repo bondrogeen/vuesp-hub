@@ -9,7 +9,10 @@ const packagerIgnore = file => {
 
 module.exports = {
   packagerConfig: {
-    asar: { unpack: '**/{.vite/build/script-runner.cjs,.vite/build/module-runner.cjs,node_modules/ffmpeg-static/**}' },
+    asar: {
+      unpack: '**/{.vite/build/script-runner.cjs,.vite/build/module-runner.cjs,.vite/build/voice-worker.cjs,node_modules/ffmpeg-static/**,node_modules/sherpa-onnx-*/**}',
+
+    },
     extraResource: ['dist/web', 'resources/tray'],
     extendInfo: { LSUIElement: true },
     executableName: 'vuesp-hub',

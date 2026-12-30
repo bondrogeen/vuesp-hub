@@ -23,6 +23,25 @@ export default defineConfig({
     },
   },
   publicDir: fileURLToPath(new URL('./frontend/public', import.meta.url)),
+  server: {
+    host: '0.0.0.0',
+    allowedHosts: true,
+    proxy: {
+      '/api/v1': {
+        target: 'http://127.0.0.1:8888',
+      },
+      '/proxy': {
+        target: 'http://127.0.0.1:8888',
+      },
+      '/modules': {
+        target: 'http://127.0.0.1:8888',
+      },
+      '/ws/': {
+        target: 'ws://127.0.0.1:8888',
+        ws: true,
+      },
+    },
+  },
   build: {
     outDir: 'dist/web',
     emptyOutDir: true,

@@ -10,12 +10,12 @@
 
       <form class="flex flex-col gap-3" @submit.prevent>
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <VTextField v-model="firstName" :label="t('auth.firstName')" />
-          <VTextField v-model="lastName" :label="t('auth.lastName')" />
+          <VTextField v-model="firstName" :label="t('auth.firstName')" hide-message />
+          <VTextField v-model="lastName" :label="t('auth.lastName')" hide-message />
         </div>
 
-        <VTextField v-model="email" :label="t('auth.email')" type="email" />
-        <VTextField v-model="password" :label="t('auth.password')" type="password" />
+        <VTextField v-model="email" :label="t('auth.email')" type="email" hide-message />
+        <VTextField v-model="password" :label="t('auth.password')" type="password" hide-message />
 
         <VButton color="blue" block>{{ t('auth.signUpButton') }}</VButton>
       </form>

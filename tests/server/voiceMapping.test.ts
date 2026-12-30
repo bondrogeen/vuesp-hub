@@ -383,10 +383,12 @@ test('createVoiceCatalog resolves area names from assignments and ignores bad re
 
   const catalog = createVoiceCatalog({ objects: registry, storeModel });
   const mapped = await catalog();
-  const areaByDevice = new Map(mapped.map(item => [item.deviceId, item.area]));
+  const baseEntities = mapped.filter(item => item.deviceId !== 'hub-system');
+  const areaByDevice = new Map(baseEntities.map(item => [item.deviceId, item.area]));
 
   assert.equal(areaByDevice.get('dev-1'), 'Кухня');
   assert.equal(areaByDevice.get('dev-2'), 'Гостиная');
   assert.equal(areaByDevice.get('dev-3'), '');
-  assert.equal(mapped.length, 3);
+  assert.equal(baseEntities.length, 3);
+  assert.ok(mapped.some(item => item.deviceId === 'hub-system'));
 });

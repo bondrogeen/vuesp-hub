@@ -172,10 +172,12 @@ test('endpoint capabilities summary and badges include PCM, local TTS, wake word
 
 test('TTS profile form helpers apply provider defaults and options', () => {
   assert.equal(voiceTtsProviderDefaults('gigaedge').model, 'gigaedge-ru');
+  assert.equal(voiceTtsProviderDefaults('gigaedge').url, '');
+  assert.equal(voiceTtsProviderDefaults('sherpa').url, '');
   assert.equal(voiceTtsProviderDefaults('openai').url, 'https://api.openai.com/v1');
   const base: IVoiceTtsOverrideForm = {
     provider: 'sherpa',
-    url: 'http://127.0.0.1:8765',
+    url: '',
     model: 'vits-piper-ru_RU-dmitri-medium',
     voice: 'dmitri',
     sampleRate: 22_050,
@@ -186,12 +188,20 @@ test('TTS profile form helpers apply provider defaults and options', () => {
   const openai = applyVoiceTtsProviderDefaults(base, 'openai');
   assert.equal(openai.provider, 'openai');
   assert.equal(openai.url, 'https://api.openai.com/v1');
-  assert.equal(openai.model, 'tts-1');
+  assert.equal(openai.model, '');
   assert.equal(openai.voice, 'alloy');
   assert.equal(openai.sampleRate, 24_000);
   assert.equal(openai.output, 'client');
   const customUrl = applyVoiceTtsProviderDefaults({ ...base, url: 'http://192.168.1.20:8765' }, 'openai');
   assert.equal(customUrl.url, 'http://192.168.1.20:8765');
+  const backToLocal = applyVoiceTtsProviderDefaults({ ...base, url: 'https://api.openai.com/v1' }, 'sherpa');
+  assert.equal(backToLocal.url, '');
+  assert.equal(backToLocal.model, 'vits-piper-ru_RU-dmitri-medium');
+  const giga = applyVoiceTtsProviderDefaults({ ...base, url: 'http://192.168.1.20:8765' }, 'gigaedge');
+  assert.equal(giga.url, '');
+  assert.equal(giga.model, 'gigaedge-ru');
+  assert.equal(giga.voice, 'ru-giga-f01');
+  assert.equal(giga.sampleRate, 24_000);
 
   assert.deepEqual(
     voiceTtsVoiceOptions('sherpa', 'custom-voice', translate).map(item => item.value),

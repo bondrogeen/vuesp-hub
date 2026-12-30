@@ -2,49 +2,42 @@
   <div>
     <VoiceSectionNav />
 
-    <div class="mb-6">
-      <h1>{{ t('voice.title') }}</h1>
-      <p class="mt-2 max-w-2xl text-sm text-gray-dark-30 dark:text-gray-light-10">{{ t('voice.subtitle') }}</p>
-    </div>
-
-    <VCard class="mb-4">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex flex-wrap items-center gap-3">
-          <span
-            class="inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-sm font-medium"
-            :class="statusClass"
-            role="status"
-            aria-live="polite"
-          >
-            <span class="size-2 rounded-full" :class="statusDotClass" />
-            {{ statusLabel }}
-          </span>
-          <span v-if="isTalking" class="text-xs text-gray-dark-30 dark:text-gray-light-10">{{ t('voice.releaseHint') }}</span>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-2">
-          <VButton
-            v-if="showCancel"
-            type="icon"
-            color="gray"
-            :title="t('voice.cancel')"
-            :aria-label="t('voice.cancel')"
-            @click="cancelTurn"
-          >
-            <VIcon name="close" class="size-4" />
-          </VButton>
-          <VButton v-if="audioBlocked" color="blue" size="sm" @click="enableSound">
-            <VIcon name="speaker" class="mr-1 size-4" />
-            {{ t('voice.enableSound') }}
-          </VButton>
-          <VButton v-if="!socketOpen" color="gray" size="sm" :loading="status === 'connecting'" @click="reconnect">
-            <VIcon name="refresh" class="mr-1 size-4" />
-            {{ t('voice.reconnect') }}
-          </VButton>
-        </div>
+    <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-3">
+        <h1>{{ t('voice.title') }}</h1>
+        <span
+          class="inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-sm font-medium"
+          :class="statusClass"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="size-2 rounded-full" :class="statusDotClass" />
+          {{ statusLabel }}
+        </span>
       </div>
-      <p v-if="audioBlocked" class="mt-3 text-xs text-amber-600 dark:text-amber-300">{{ t('voice.soundBlocked') }}</p>
-    </VCard>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <VButton
+          v-if="showCancel"
+          type="icon"
+          color="gray"
+          :title="t('voice.cancel')"
+          :aria-label="t('voice.cancel')"
+          @click="cancelTurn"
+        >
+          <VIcon name="close" class="size-4" />
+        </VButton>
+        <VButton v-if="audioBlocked" color="blue" size="sm" @click="enableSound">
+          <VIcon name="speaker" class="mr-1 size-4" />
+          {{ t('voice.enableSound') }}
+        </VButton>
+        <VButton v-if="!socketOpen" color="gray" size="sm" :loading="status === 'connecting'" @click="reconnect">
+          <VIcon name="refresh" class="mr-1 size-4" />
+          {{ t('voice.reconnect') }}
+        </VButton>
+      </div>
+    </div>
+    <p v-if="audioBlocked" class="mb-4 text-xs text-amber-600 dark:text-amber-300">{{ t('voice.soundBlocked') }}</p>
 
     <VCard class="mb-4">
       <div ref="feed" class="h-[22rem] space-y-3 overflow-y-auto pr-1" aria-live="polite">
@@ -66,81 +59,97 @@
     </VCard>
 
     <VCard>
-      <div class="flex flex-col gap-4">
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
-          <button
-            type="button"
-            class="inline-flex h-12 min-w-44 touch-none select-none items-center justify-center gap-2 rounded-lg px-5 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-main disabled:cursor-not-allowed disabled:opacity-50"
-            :class="isTalking ? 'bg-red-600 text-white' : 'bg-cyan-main text-white hover:bg-blue-main'"
-            :disabled="!canTalk"
-            :aria-pressed="isTalking"
-            :aria-label="isTalking ? t('voice.talking') : t('voice.talk')"
-            @pointerdown.prevent="startTalking"
-            @pointerup="stopTalking"
-            @pointercancel="stopTalking"
-            @pointerleave="stopTalking"
-            @keydown.space.prevent="onTalkKeyDown"
-            @keyup.space.prevent="stopTalking"
-            @keydown.enter.prevent="onTalkKeyDown"
-            @keyup.enter.prevent="stopTalking"
+      <div class="flex flex-col gap-2">
+        <div class="flex items-center gap-2">
+          <div ref="inputWrap" class="min-w-0 flex-1">
+            <VTextField
+              v-model="textInput"
+              :label="t('voice.inputLabel')"
+              :placeholder="t('voice.textPlaceholder')"
+              hide-message
+              :disabled="inputDisabled || isRecognizing"
+              @enter="sendText"
+            />
+          </div>
+          <VButton
+            type="icon"
+            class="shrink-0"
+            :color="isRecording ? 'red' : 'blue'"
+            :class="isRecording ? 'border-red-main/70 bg-red-main/10 text-red-main dark:border-red-main/40' : 'border-blue-main/40 text-blue-main'"
+            :loading="isRecognizing"
+            :disabled="micDisabled"
+            :title="micLabel"
+            :aria-label="micLabel"
+            :aria-pressed="isRecording"
+            @pointerdown.prevent="onMicPressStart"
+            @pointerup="onMicPressEnd"
+            @pointercancel="onMicPressEnd"
+            @pointerleave="onMicPressEnd"
+            @keydown.space.prevent="onMicKeyDown"
+            @keyup.space.prevent="onMicPressEnd"
+            @keydown.enter.prevent="onMicKeyDown"
+            @keyup.enter.prevent="onMicPressEnd"
             @contextmenu.prevent
           >
-            <VIcon :name="isTalking ? 'stop-circle' : 'speaker'" class="size-5" />
-            {{ isTalking ? t('voice.talking') : t('voice.talk') }}
-          </button>
-          <p class="text-xs leading-relaxed text-gray-dark-30 dark:text-gray-light-10">{{ t('voice.talkHint') }}</p>
-        </div>
-
-        <form class="flex flex-col gap-2 sm:flex-row" @submit.prevent="sendText">
-          <label :for="textInputId" class="sr-only">{{ t('voice.textPlaceholder') }}</label>
-          <input
-            :id="textInputId"
-            v-model="textInput"
-            type="text"
-            :placeholder="t('voice.textPlaceholder')"
-            :disabled="inputDisabled"
-            autocomplete="off"
-            class="h-11 min-w-0 flex-1 rounded-md border border-gray-light-10 bg-white/70 px-3 text-sm text-gray-dark-40 outline-none transition focus:border-cyan-main disabled:opacity-60 dark:border-white/10 dark:bg-white/5 dark:text-white"
-          />
-          <VButton color="blue" :disabled="!canSendText" @click="sendText">
+            <VIcon v-if="!isRecognizing" name="microphone" class="size-4" :icons="VOICE_ICON_EXTRAS" />
+          </VButton>
+          <VButton color="blue" class="shrink-0" :disabled="!canSendText || isRecognizing" @click="sendText">
             {{ t('voice.send') }}
           </VButton>
-        </form>
+        </div>
+
+        <p v-if="isRecording" class="text-xs text-red-600 dark:text-red-300" role="status" aria-live="polite">
+          {{ t('voice.micRecording', { seconds: recordSeconds.toFixed(1) }) }}
+        </p>
+        <p v-else-if="isRecognizing" class="text-xs text-indigo-600 dark:text-indigo-300" role="status" aria-live="polite">
+          {{ t('voice.micRecognizing') }}
+        </p>
       </div>
     </VCard>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
-import { VButton, VCard, VIcon } from 'vuesp-components/components';
+import { VButton, VCard, VIcon, VTextField } from 'vuesp-components/components';
+import { useToast } from 'vuesp-components/composables';
 
 import VoiceSectionNav from '@/components/voice/VoiceSectionNav.vue';
-import { VOICE_INPUT_SAMPLE_RATE as INPUT_SAMPLE_RATE, resampleTo16k } from '@/utils/voiceAudio.ts';
+import { useVoiceClipRecorder, type TVoiceClipRecorderErrorKey } from '@/composables/useVoiceClipRecorder.ts';
+import { useVoiceSettingsPage } from '@/composables/useVoiceSettingsPage.ts';
+import { api } from '@/utils/helpers.ts';
+import { VOICE_INPUT_SAMPLE_RATE } from '@/utils/voiceAudio.ts';
+import { VOICE_ICON_EXTRAS } from '@/utils/voiceIconExtras.ts';
+import { findInstalledVoiceModel } from '@/utils/voiceModels.ts';
+import { insertVoiceTranscript } from '@/utils/voiceTranscript.ts';
+import { isLocalProviderUrl } from '@/utils/voiceSettings.ts';
+import type { IVoiceLabAsrRequest, IVoiceLabAsrResponse, IVoiceSettingsResponse } from '@/types/voice.ts';
+import type { IVoiceModelsOverviewResponse } from '@/types/voiceModels.ts';
+import type { IVoiceAsrSettings } from '@root/shared/voiceSettings.ts';
 import type { IVoiceMessage, TVoiceMessageRole, TVoiceStatus } from './types.ts';
 
 const TTS_SAMPLE_RATE = 24_000;
-const FRAME_SAMPLES = 1_600; // 100 ms at 16 kHz
 const WEB_DEVICE_ID_KEY = 'vuesp-voice-web-device-id';
 const WEB_DEVICE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
-const PROCESSOR_BUFFER_SIZE = 2_048;
 const RECONNECT_BASE_MS = 1_000;
 const RECONNECT_MAX_MS = 10_000;
 const MAX_MESSAGES = 100;
 
 const { t, te } = useI18n();
-const textInputId = useId();
+const toast = useToast();
+const { form } = useVoiceSettingsPage();
 const feed = useTemplateRef<HTMLElement>('feed');
+const inputWrap = useTemplateRef<HTMLElement>('inputWrap');
 
 const status = ref<TVoiceStatus>('connecting');
 const socketOpen = ref(false);
 const modelReady = ref(false);
-const isTalking = ref(false);
 const audioBlocked = ref(false);
 const messages = ref<IVoiceMessage[]>([]);
 const textInput = ref('');
+const isRecognizing = ref(false);
 
 let socket: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -148,6 +157,7 @@ let reconnectAttempt = 0;
 let disposed = false;
 let manualClose = false;
 let nextMessageId = 1;
+let inputSelectionAtStart: { start: number; end: number } | null = null;
 
 let outputContext: AudioContext | null = null;
 let nextPlayTime = 0;
@@ -155,13 +165,6 @@ let ttsSampleRate = TTS_SAMPLE_RATE;
 let ttsEnded = true;
 let activeSources = 0;
 const activeAudioNodes = new Set<AudioBufferSourceNode>();
-
-let talkActive = false;
-let inputContext: AudioContext | null = null;
-let mediaStream: MediaStream | null = null;
-let sourceNode: MediaStreamAudioSourceNode | null = null;
-let processorNode: ScriptProcessorNode | null = null;
-let pendingInputSamples: number[] = [];
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -202,7 +205,6 @@ const statusDotClass = computed(() => {
   }
 });
 
-const canTalk = computed(() => socketOpen.value && modelReady.value && status.value !== 'error');
 const inputDisabled = computed(() => !socketOpen.value || !modelReady.value || status.value === 'error');
 const canSendText = computed(() => !inputDisabled.value && textInput.value.trim().length > 0);
 const showCancel = computed(() => status.value === 'thinking' || status.value === 'speaking');
@@ -251,6 +253,137 @@ watch(
     if (element) element.scrollTop = element.scrollHeight;
   },
 );
+
+const getInputElement = (): HTMLInputElement | null => inputWrap.value?.querySelector<HTMLInputElement>('input') ?? null;
+
+const captureInputSelection = (): { start: number; end: number } | null => {
+  const input = getInputElement();
+  if (!input || document.activeElement !== input) return null;
+  if (typeof input.selectionStart !== 'number' || typeof input.selectionEnd !== 'number') return null;
+  return { start: input.selectionStart, end: input.selectionEnd };
+};
+
+const insertRecognizedText = (rawText: string): void => {
+  const text = rawText.trim();
+  if (!text) return;
+  const input = getInputElement();
+  let start: number | null = null;
+  let end: number | null = null;
+  if (input && document.activeElement === input && typeof input.selectionStart === 'number' && typeof input.selectionEnd === 'number') {
+    start = input.selectionStart;
+    end = input.selectionEnd;
+  } else if (inputSelectionAtStart) {
+    start = inputSelectionAtStart.start;
+    end = inputSelectionAtStart.end;
+  }
+  const result = insertVoiceTranscript(textInput.value, text, start, end);
+  textInput.value = result.value;
+  inputSelectionAtStart = null;
+  void nextTick(() => {
+    const field = getInputElement();
+    if (!field) return;
+    field.focus();
+    field.setSelectionRange(result.caretPosition, result.caretPosition);
+  });
+};
+
+const loadFreshAsrSettings = async (): Promise<IVoiceAsrSettings> => {
+  try {
+    const response = await api.get<IVoiceSettingsResponse>('/voice/settings');
+    const asr = response.settings?.asr;
+    if (asr) return asr;
+  } catch {
+    // Fall back to the values currently loaded in the form.
+  }
+  return form.value.asr;
+};
+
+const recognizeClip = async (pcmBase64: string): Promise<void> => {
+  if (disposed || isRecognizing.value) return;
+  isRecognizing.value = true;
+  try {
+    const asr = await loadFreshAsrSettings();
+    if (disposed) return;
+    if (asr.provider === 'sherpa') {
+      try {
+        const overview = await api.get<IVoiceModelsOverviewResponse>('/voice/models/');
+        if (disposed) return;
+        const installed = Array.isArray(overview.installed) ? overview.installed : [];
+        if (!findInstalledVoiceModel(installed, 'asr', asr.model)) {
+          toast.error(t('voice.pages.asr.modelNotInstalled'));
+          return;
+        }
+      } catch {
+        // Let the ASR endpoint report the error if the model list is unavailable.
+      }
+    }
+    const apiKey = asr.provider === 'openai' && !isLocalProviderUrl(asr.url) && typeof asr.apiKey === 'string' ? asr.apiKey.trim() : '';
+    const payload: IVoiceLabAsrRequest = {
+      pcmBase64,
+      sampleRate: VOICE_INPUT_SAMPLE_RATE,
+      language: asr.language,
+      provider: asr.provider,
+      ...(asr.provider === 'openai' ? { url: asr.url } : {}),
+      model: asr.model,
+      customWords: asr.customWords,
+      replacements: asr.replacements,
+      ...(apiKey ? { apiKey } : {}),
+    };
+    const response = await api.post<IVoiceLabAsrResponse>('/voice/lab/asr', {
+      body: JSON.stringify(payload),
+    });
+    if (disposed) return;
+    const text = typeof response.text === 'string' ? response.text : '';
+    if (!text.trim()) {
+      toast.error(t('voice.pages.asr.emptyResult'));
+      return;
+    }
+    insertRecognizedText(text);
+  } catch (error) {
+    if (disposed) return;
+    const message = error instanceof Error && error.message.trim() ? error.message.trim() : '';
+    toast.error(message || t('voice.pages.asr.errorFallback'));
+  } finally {
+    inputSelectionAtStart = null;
+    if (!disposed) isRecognizing.value = false;
+  }
+};
+
+const handleClipError = (key: TVoiceClipRecorderErrorKey): void => {
+  if (disposed) return;
+  toast.error(t(key));
+};
+
+const {
+  isRecording,
+  recordSeconds,
+  onPressStart: startClipPress,
+  onPressEnd: endClipPress,
+  dispose: disposeClipRecorder,
+} = useVoiceClipRecorder({
+  onRecorded: (pcmBase64) => recognizeClip(pcmBase64),
+  onError: handleClipError,
+});
+
+const micDisabled = computed(() => inputDisabled.value || isRecognizing.value);
+const micLabel = computed(() => {
+  if (isRecognizing.value) return t('voice.micRecognizing');
+  if (isRecording.value) return t('voice.micReleaseTitle');
+  return t('voice.micTitle');
+});
+
+const onMicPressStart = (): void => {
+  if (disposed || inputDisabled.value || isRecognizing.value) return;
+  inputSelectionAtStart = captureInputSelection();
+  startClipPress();
+};
+
+const onMicPressEnd = (): void => endClipPress();
+
+const onMicKeyDown = (event: KeyboardEvent): void => {
+  if (event.repeat) return;
+  onMicPressStart();
+};
 
 const ensureOutputContext = async (): Promise<AudioContext | null> => {
   try {
@@ -344,7 +477,7 @@ const sendHello = (ws: WebSocket): void => {
     name: 'Веб-интерфейс',
     capabilities: {
       audio: {
-        input: { format: 'pcm16', sampleRate: INPUT_SAMPLE_RATE },
+        input: { format: 'pcm16', sampleRate: VOICE_INPUT_SAMPLE_RATE },
         output: {
           format: 'pcm16',
           sampleRates: [8000, 16_000, 22_050, 24_000, 44_100, 48_000],
@@ -424,119 +557,6 @@ const handleServerText = (raw: string): void => {
   }
 };
 
-const sendPcmFrame = (samples: ArrayLike<number>): void => {
-  if (!samples.length) return;
-  const ws = socket;
-  if (!ws || ws.readyState !== WebSocket.OPEN) return;
-  const buffer = new ArrayBuffer(samples.length * 2);
-  const view = new DataView(buffer);
-  for (let index = 0; index < samples.length; index += 1) {
-    const clamped = Math.max(-1, Math.min(1, samples[index] ?? 0));
-    view.setInt16(index * 2, Math.round(clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff), true);
-  }
-  ws.send(buffer);
-};
-
-const cleanupInput = (flush: boolean): void => {
-  const processor = processorNode;
-  processorNode = null;
-  if (processor) {
-    processor.onaudioprocess = null;
-    try {
-      processor.disconnect();
-    } catch {
-      // Already disconnected.
-    }
-  }
-  if (sourceNode) {
-    try {
-      sourceNode.disconnect();
-    } catch {
-      // Already disconnected.
-    }
-    sourceNode = null;
-  }
-  if (flush && pendingInputSamples.length) sendPcmFrame(pendingInputSamples);
-  pendingInputSamples = [];
-  if (mediaStream) {
-    for (const track of mediaStream.getTracks()) track.stop();
-    mediaStream = null;
-  }
-  const context = inputContext;
-  inputContext = null;
-  if (context) {
-    void context.close().catch(() => undefined);
-  }
-};
-
-const startMicrophone = async (): Promise<void> => {
-  if (!globalThis.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
-    talkActive = false;
-    isTalking.value = false;
-    addOnce('error', t('voice.errors.insecureContext'));
-    status.value = 'error';
-    return;
-  }
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        channelCount: 1,
-        sampleRate: INPUT_SAMPLE_RATE,
-      },
-    });
-    if (!talkActive) {
-      for (const track of stream.getTracks()) track.stop();
-      return;
-    }
-    mediaStream = stream;
-
-    let context: AudioContext;
-    try {
-      context = new AudioContext({ sampleRate: INPUT_SAMPLE_RATE });
-    } catch {
-      context = new AudioContext();
-    }
-    inputContext = context;
-    if (context.state === 'suspended') await context.resume().catch(() => undefined);
-    if (!talkActive) {
-      cleanupInput(false);
-      return;
-    }
-
-    sourceNode = context.createMediaStreamSource(stream);
-    const processor = context.createScriptProcessor(PROCESSOR_BUFFER_SIZE, 1, 1);
-    processorNode = processor;
-    processor.onaudioprocess = (event: AudioProcessingEvent) => {
-      if (!talkActive) return;
-      const input = event.inputBuffer.getChannelData(0);
-      const resampled = resampleTo16k(input, context.sampleRate);
-      for (let index = 0; index < resampled.length; index += 1) pendingInputSamples.push(resampled[index] ?? 0);
-      while (pendingInputSamples.length >= FRAME_SAMPLES) {
-        sendPcmFrame(pendingInputSamples.splice(0, FRAME_SAMPLES));
-      }
-    };
-    sourceNode.connect(processor);
-    processor.connect(context.destination);
-  } catch (error) {
-    cleanupInput(false);
-    talkActive = false;
-    isTalking.value = false;
-    if (
-      error instanceof DOMException
-      && (error.name === 'NotAllowedError' || error.name === 'SecurityError')
-    ) {
-      addOnce('error', t('voice.errors.microphoneDenied'));
-    } else if (error instanceof DOMException && error.name === 'NotFoundError') {
-      addOnce('error', t('voice.errors.microphoneNotFound'));
-    } else {
-      addOnce('error', t('voice.errors.microphone'));
-    }
-    status.value = 'error';
-  }
-};
-
 const sendCancel = (): void => {
   const ws = socket;
   if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'cancel' }));
@@ -546,34 +566,6 @@ const cancelTurn = (): void => {
   sendCancel();
   cleanupAudio();
   if (socketOpen.value) status.value = modelReady.value ? 'ready' : 'loading';
-};
-
-const startTalking = (): void => {
-  if (!canTalk.value || talkActive) return;
-  const ws = socket;
-  if (status.value === 'thinking' || status.value === 'speaking') {
-    sendCancel();
-    cleanupAudio();
-  }
-  talkActive = true;
-  isTalking.value = true;
-  void ensureOutputContext();
-  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'activate' }));
-  status.value = 'listening';
-  void startMicrophone();
-};
-
-const stopTalking = (): void => {
-  if (!talkActive && !isTalking.value) return;
-  talkActive = false;
-  isTalking.value = false;
-  cleanupInput(true);
-  if (status.value === 'listening') status.value = modelReady.value ? 'thinking' : 'loading';
-};
-
-const onTalkKeyDown = (event: KeyboardEvent): void => {
-  if (event.repeat) return;
-  startTalking();
 };
 
 const sendText = (): void => {
@@ -660,7 +652,6 @@ const connect = (): void => {
     socket = null;
     socketOpen.value = false;
     modelReady.value = false;
-    stopTalking();
     if (disposed || manualClose) {
       status.value = 'error';
       return;
@@ -718,9 +709,9 @@ onBeforeUnmount(() => {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
-  talkActive = false;
-  isTalking.value = false;
-  cleanupInput(false);
+  inputSelectionAtStart = null;
+  isRecognizing.value = false;
+  disposeClipRecorder();
   const current = socket;
   socket = null;
   if (current) {

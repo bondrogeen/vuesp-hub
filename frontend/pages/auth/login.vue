@@ -4,15 +4,28 @@
       <h1 class="mb-2 text-2xl font-semibold text-gray-dark-40 dark:text-white">{{ t('auth.signIn') }}</h1>
       <p class="mb-6 text-sm text-gray-dark-25 dark:text-gray-main">{{ t('auth.subtitle') }}</p>
 
-      <div v-if="errorMessage" role="alert" class="mb-4 rounded-md border border-red-400/50 bg-red-50/80 px-4 py-3 text-sm text-red-700 dark:border-red-500/40 dark:bg-red-950/30 dark:text-red-200">
-        {{ errorMessage }}
-      </div>
+      <form class="flex flex-col gap-2" autocomplete="off" @submit.prevent="onSubmit">
+        <VTextField
+          v-model="username"
+          v-bind="usernameAttrs"
+          :label="t('auth.login')"
+          autocomplete="off"
+          :readonly="fieldsLocked"
+          @focus="unlockFields"
+          @click="unlockFields"
+        />
+        <VTextField
+          v-model="password"
+          v-bind="passwordAttrs"
+          :label="t('auth.password')"
+          type="password"
+          autocomplete="off"
+          :readonly="fieldsLocked"
+          @focus="unlockFields"
+          @click="unlockFields"
+        />
 
-      <form class="flex flex-col gap-2" @submit.prevent="onSubmit">
-        <VTextField v-model="username" :label="t('auth.login')" autocomplete="username" />
-        <VTextField v-model="password" :label="t('auth.password')" type="password" autocomplete="current-password" />
-
-        <VButton color="blue" block :disabled="isLoading" @click="onSubmit">
+        <VButton color="blue" block type="submit" :disabled="isLoading">
           {{ isLoading ? t('auth.signingIn') : t('auth.signIn') }}
         </VButton>
       </form>
@@ -29,18 +42,39 @@ import { useI18n } from 'vue-i18n';
 
 import { withTrailingSlash } from '@/utils/path.ts';
 import { VButton, VTextField, VCard } from 'vuesp-components/components';
+import { useForm, useToast } from 'vuesp-components/composables';
 
 import { login } from '@/utils/auth.ts';
 import { api } from '@/utils/helpers.ts';
 
 const route = useRoute();
 const { t } = useI18n();
+const toast = useToast();
 
-const username = ref('admin');
-const password = ref('admin');
+const usernameRequired = (value: string): true | string => (
+  value.trim().length > 0 ? true : t('auth.usernameRequired')
+);
+const passwordRequired = (value: string): true | string => (
+  value.length > 0 ? true : t('auth.passwordRequired')
+);
+
+const { values, defineField, handleSubmit } = useForm({
+  validationSchema: {
+    username: [usernameRequired],
+    password: [passwordRequired],
+  },
+  initialValues: { username: '', password: '' },
+});
+const [username, usernameAttrs] = defineField<string>('username');
+const [password, passwordAttrs] = defineField<string>('password');
+
 const isLoading = ref(false);
-const errorMessage = ref('');
 const showDefaultCredentials = ref(false);
+const fieldsLocked = ref(true);
+
+const unlockFields = (): void => {
+  fieldsLocked.value = false;
+};
 
 onMounted(async () => {
   try {
@@ -51,19 +85,19 @@ onMounted(async () => {
   }
 });
 
-const onSubmit = async (): Promise<void> => {
+const onSubmit = handleSubmit(async (): Promise<void> => {
   if (isLoading.value) return;
   isLoading.value = true;
-  errorMessage.value = '';
 
   try {
-    const session = await login(username.value, password.value);
+    const session = await login(String(values.username).trim(), String(values.password));
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/';
     window.location.assign(session.user.mustChangePassword ? '/auth/change-password/' : withTrailingSlash(redirect));
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : t('auth.loginFailed');
+    const message = error instanceof Error ? error.message : t('auth.loginFailed');
+    toast.error(message, { duration: 8000 });
   } finally {
     isLoading.value = false;
   }
-};
+});
 </script>

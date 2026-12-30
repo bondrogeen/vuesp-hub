@@ -1,12 +1,12 @@
 <template>
   <div class="grid grid-cols-1 gap-x-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5">
-    <VSelect :model-value="path" :disabled="isConnect" :label="t('modbus.port')" :items="list" @change="onPort" />
+    <VSelect :model-value="path" :disabled="isConnect" :label="t('modbus.port')" :items="list" hide-message @change="onPort" />
 
-    <VSelect :model-value="baudRate" :disabled="isConnect" :label="t('modbus.baudRate')" :items="listBaudRate" @change="onBaudRate" />
+    <VSelect :model-value="baudRate" :disabled="isConnect" :label="t('modbus.baudRate')" :items="listBaudRate" hide-message @change="onBaudRate" />
 
-    <VSelect :model-value="parity" :disabled="isConnect" :label="t('modbus.parity')" :items="listParity" @change="onParity" />
+    <VSelect :model-value="parity" :disabled="isConnect" :label="t('modbus.parity')" :items="listParity" hide-message @change="onParity" />
 
-    <VSelect :model-value="stopBits" :disabled="isConnect" :label="t('modbus.stopBits')" :items="listStopBits" @change="onStopBits" />
+    <VSelect :model-value="stopBits" :disabled="isConnect" :label="t('modbus.stopBits')" :items="listStopBits" hide-message @change="onStopBits" />
 
     <VButton color="blue" block :disabled="!path" @click="onConnect">{{ isConnect ? t('common.disconnect') : t('common.connect') }}</VButton>
   </div>

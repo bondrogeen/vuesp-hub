@@ -1,5 +1,4 @@
 import type {
-  ILogicalActionBusy,
   ILogicalCapability,
   ILogicalDevice,
   ILogicalDeviceView,
@@ -25,14 +24,13 @@ export interface ILogicalDeviceDetailProps {
   isSaving?: boolean;
   isDeleting?: boolean;
   saveError?: string;
-  actionBusy?: ILogicalActionBusy | null;
+  embedded?: boolean;
 }
 
 export interface ILogicalDeviceDetailEmits {
   close: [];
   save: [payload: ILogicalDevice, isCreate: boolean];
   remove: [device: ILogicalDeviceView];
-  action: [device: ILogicalDeviceView, capability: ILogicalCapability, value: boolean];
 }
 
 export interface ILogicalCapabilityOption {

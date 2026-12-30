@@ -168,7 +168,7 @@ const VOICE_TTS_VOICES: Record<TVoiceTtsProvider, readonly { voice: string; gend
 
 const VOICE_TTS_MODELS: Record<TVoiceTtsProvider, readonly string[]> = {
   sherpa: ['dmitri', 'irina', 'denis', 'ruslan'].map(voice => `vits-piper-ru_RU-${voice}-medium`),
-  openai: ['tts-1', 'tts-1-hd'],
+  openai: [],
   gigaedge: ['gigaedge-ru'],
 };
 

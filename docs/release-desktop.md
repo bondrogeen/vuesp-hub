@@ -101,6 +101,21 @@ https://github.com/bondrogeen/vuesp-hub/releases/latest/download/manifest-<platf
 (`VUESP_UPDATE_MANIFEST_URL`, `VUESP_UPDATE_PUBLIC_KEY`) → `settings.json`
 (`update.manifestUrl`, `update.publicKey`) → встроенные значения.
 
+## Локальный голос в desktop-сборке
+
+Desktop-сборка включает `sherpa-onnx-node@2.0.4` и
+`.vite/build/voice-worker.cjs`: в `forge.config.js` они исключены из asar
+(`asar.unpack`) и распаковываются в `app.asar.unpacked` вместе с нативными
+пакетами `node_modules/sherpa-onnx-*`. Через этот воркер (`worker_threads` +
+`sherpa-onnx-node`) работают локальные ASR/TTS хаба; Python и отдельный
+сервис/порт `8765` для этого не нужны.
+
+`piper-phonemize` (GPL-3.0-or-later) — опциональный скачиваемый компонент
+локального piper-синтеза: в установщик он не входит и ставится по требованию
+из UI/API в `<userData>/components` (см.
+[voice-stack-ru.md](./architecture/voice-stack-ru.md)). Остальной релизный
+процесс не меняется.
+
 ## APT-репозиторий (отложено)
 
 Публикация APT-репозитория в GitHub Pages отключена: `.deb` весит ~122 МБ и

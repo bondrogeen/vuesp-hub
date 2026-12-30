@@ -32,6 +32,7 @@ import {
   type TVoiceModelPrice,
 } from '@root/shared/voiceModels.ts';
 import type { IVoiceSettingsFacade } from './settings.ts';
+import { resolveVoicePaths } from './voicePaths.ts';
 
 const MB = 1024 * 1024;
 const BUILTIN_CATALOG_UPDATED_AT = '2026-12-26T00:00:00.000Z';
@@ -427,6 +428,18 @@ const validateCatalogPayload = (payload: unknown): IVoiceModelCatalogEntry[] => 
   }
 };
 
+const isGigaEdgeSupported = (): boolean => process.platform === 'linux' && process.arch === 'x64';
+
+const assertGigaEdgePlatform = (engine: TVoiceModelEngine): void => {
+  if (engine === 'gigaedge' && !isGigaEdgeSupported()) {
+    throw new VoiceModelError(
+      501,
+      'GigaEdge TTS is supported only on linux-x64',
+      'UNSUPPORTED_PLATFORM',
+    );
+  }
+};
+
 const isKindEngineAllowed = (kind: TVoiceModelKind, engine: TVoiceModelEngine): boolean => {
   if (kind === 'asr') return engine === 'sherpa' || engine === 'whisper';
   if (kind === 'tts') return engine === 'piper' || engine === 'gigaedge';
@@ -492,18 +505,17 @@ export const createVoiceModelManager = ({
   maxUploadBytes,
   runCommand: injectedRunCommand,
 }: IVoiceModelManagerOptions): IVoiceModelManager => {
-  const resolvedModelsDir = path.resolve(
-    modelsDir ?? process.env.VOICE_MODELS_DIR ?? path.join(os.homedir(), '.local', 'share', 'vuesp-voice', 'models'),
-  );
-  const resolvedKeshaEngine = path.resolve(
-    keshaEngine ?? process.env.VOICE_KESHA_ENGINE ?? path.join(os.homedir(), '.local', 'share', 'vuesp-voice', 'kesha', 'kesha-engine'),
-  );
-  const resolvedKeshaCache = path.resolve(
-    keshaCache ?? process.env.VOICE_KESHA_CACHE_DIR ?? path.join(os.homedir(), '.local', 'share', 'vuesp-voice', 'kesha-cache'),
-  );
-  const resolvedStateDir = path.resolve(
-    stateDir ?? dataDirectory ?? path.join(os.homedir(), '.local', 'share', 'vuesp-voice'),
-  );
+  const resolvedPaths = resolveVoicePaths({
+    ...(dataDirectory ? { dataDirectory } : {}),
+    ...(modelsDir ? { modelsDir } : {}),
+    ...(keshaEngine ? { keshaEngine } : {}),
+    ...(keshaCache ? { keshaCache } : {}),
+    ...(stateDir ? { stateDir } : {}),
+  });
+  const resolvedModelsDir = resolvedPaths.modelsDir;
+  const resolvedKeshaEngine = resolvedPaths.keshaEngine;
+  const resolvedKeshaCache = resolvedPaths.keshaCache;
+  const resolvedStateDir = resolvedPaths.stateDir;
   const stateFile = path.join(resolvedStateDir, 'voice-models-state.json');
   const uploadLimit = maxUploadBytes
     ?? (() => {
@@ -898,7 +910,7 @@ export const createVoiceModelManager = ({
       'models',
       gigaEntry?.source.type === 'gigaedge' ? gigaEntry.source.installDir : 'gigaedge-ru',
     );
-    if (isExecutableFile(resolvedKeshaEngine) && existsSync(gigaModelDir)) {
+    if (isGigaEdgeSupported() && isExecutableFile(resolvedKeshaEngine) && existsSync(gigaModelDir)) {
       let hasFiles = false;
       try {
         hasFiles = readdirSync(gigaModelDir).length > 0;
@@ -1323,6 +1335,7 @@ export const createVoiceModelManager = ({
     operation: IVoiceModelOperation,
     workspace: string,
   ): Promise<{ installedId: string; enginePath: string; modelDir: string }> => {
+    assertGigaEdgePlatform('gigaedge');
     if (entry.source.type !== 'gigaedge') throw new VoiceModelError(400, 'Invalid GigaEdge source');
     const source = entry.source;
     const modelDir = path.join(resolvedKeshaCache, 'models', source.installDir);
@@ -1514,6 +1527,7 @@ export const createVoiceModelManager = ({
     options: IInstallCatalogOptions = {},
   ): Promise<IVoiceModelOperation> => {
     const entry = requireCatalogEntry(id);
+    assertGigaEdgePlatform(entry.engine);
     if (entry.source.type === 'external') {
       throw new VoiceModelError(
         400,
@@ -1628,6 +1642,7 @@ export const createVoiceModelManager = ({
     if (!engines.includes(input.engine) || !isKindEngineAllowed(input.kind, input.engine)) {
       throw new VoiceModelError(400, 'Invalid model engine for this kind');
     }
+    assertGigaEdgePlatform(input.engine);
     const token = typeof input.token === 'string' && input.token.trim() ? input.token.trim() : undefined;
     let filename = 'download';
     try {
@@ -1688,6 +1703,7 @@ export const createVoiceModelManager = ({
     if (!engines.includes(meta.engine) || !isKindEngineAllowed(meta.kind, meta.engine)) {
       throw new VoiceModelError(400, 'Invalid model engine for this kind');
     }
+    assertGigaEdgePlatform(meta.engine);
     const filenameRaw = typeof meta.filename === 'string' ? path.basename(meta.filename.trim()) : '';
     if (!filenameRaw) throw new VoiceModelError(400, 'filename is required for upload');
     const baseId = meta.id?.trim() || filenameRaw.replace(/\.(tar\.gz|tgz|tar\.bz2|tbz2|tar|zip|gguf)$/i, '');
@@ -1796,6 +1812,7 @@ export const createVoiceModelManager = ({
     if (!engines.includes(input.engine) || !isKindEngineAllowed(input.kind, input.engine)) {
       throw new VoiceModelError(400, 'Invalid model engine for this kind');
     }
+    assertGigaEdgePlatform(input.engine);
     const sourcePath = path.resolve(input.path);
     let info;
     try {

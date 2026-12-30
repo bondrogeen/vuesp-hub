@@ -1,5 +1,6 @@
 import {
   DEFAULT_VOICE_SETTINGS,
+  VOICE_SETTINGS_SCHEMA_VERSION,
   normalizeVoiceSettings,
   toPublicVoiceSettings,
   type IVoiceSettings,
@@ -31,7 +32,26 @@ const createMemoryBackend = (): IVoiceSettingsBackend => {
   };
 };
 
+interface IPersistedVoiceSettings {
+  schemaVersion: number;
+  settings: IVoiceSettings;
+}
+
 const cloneDefaults = (): IVoiceSettings => normalizeVoiceSettings(DEFAULT_VOICE_SETTINGS);
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const readPersistedSettings = (raw: unknown): IVoiceSettings => {
+  if (
+    !isRecord(raw)
+    || raw.schemaVersion !== VOICE_SETTINGS_SCHEMA_VERSION
+    || !isRecord(raw.settings)
+  ) {
+    return cloneDefaults();
+  }
+  return normalizeVoiceSettings(raw.settings);
+};
 
 /**
  * Voice settings facade over a key/value settings store. Without a store it
@@ -43,14 +63,18 @@ export const createVoiceSettings = (
   const backend = store ?? createMemoryBackend();
 
   const get = (): IVoiceSettings =>
-    normalizeVoiceSettings(backend.get<unknown>(VOICE_SETTINGS_KEY) ?? cloneDefaults());
+    readPersistedSettings(backend.get<unknown>(VOICE_SETTINGS_KEY));
 
   return {
     get,
     getPublic: () => toPublicVoiceSettings(get()),
     save: input => {
       const normalized = normalizeVoiceSettings(input, get());
-      backend.set(VOICE_SETTINGS_KEY, normalized);
+      const persisted: IPersistedVoiceSettings = {
+        schemaVersion: VOICE_SETTINGS_SCHEMA_VERSION,
+        settings: normalized,
+      };
+      backend.set(VOICE_SETTINGS_KEY, persisted);
       return toPublicVoiceSettings(normalized);
     },
   };

@@ -27,12 +27,7 @@ interface IVoiceNavItem {
 const ITEMS: readonly IVoiceNavItem[] = [
   { to: '/voice/', labelKey: 'voice.nav.assistant' },
   { to: '/voice/debug/', labelKey: 'voice.nav.debug' },
-  { to: '/voice/asr/', labelKey: 'voice.nav.asr' },
-  { to: '/voice/tts/', labelKey: 'voice.nav.tts' },
-  { to: '/voice/llm/', labelKey: 'voice.nav.llm' },
-  { to: '/voice/models/', labelKey: 'voice.nav.models' },
   { to: '/voice/devices/', labelKey: 'voice.nav.devices' },
-  { to: '/voice/settings/', labelKey: 'voice.nav.settings' },
 ];
 
 const { t } = useI18n();

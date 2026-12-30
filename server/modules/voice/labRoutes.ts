@@ -6,6 +6,7 @@ import {
   VOICE_TTS_PROVIDERS,
   normalizeVoiceSettings,
   parseHeaderObject,
+  validateVoiceSettingsInput,
   type IVoiceSettings,
 } from '@root/shared/voiceSettings.ts';
 import {
@@ -13,13 +14,20 @@ import {
   buildWav,
   createVoiceProviders,
   requestBuffer,
+  type ILlmMessage,
   type TVoiceProvidersFactory,
 } from './providers.ts';
+import { getLocalVoiceRuntime, type ILocalVoiceRuntime } from './localRuntime.ts';
+import { renderVoicePromptContext } from './context.ts';
+import type { IHaEntity } from './mapping.ts';
+import type { IMcpDeps } from './mcp.ts';
 import type { IVoiceSettingsFacade } from './settings.ts';
 
 export interface IVoiceLabRouterOptions {
   settings: IVoiceSettingsFacade;
   providers?: TVoiceProvidersFactory;
+  localVoice?: ILocalVoiceRuntime;
+  deps?: IMcpDeps;
 }
 
 const MAX_TEXT_LENGTH = 4000;
@@ -28,9 +36,13 @@ const MIN_SAMPLE_RATE = 8000;
 const MAX_SAMPLE_RATE = 48000;
 const DEFAULT_ASR_SAMPLE_RATE = 16000;
 const MAX_ERROR_LENGTH = 500;
+const MAX_LLM_CHAT_MESSAGES = 20;
+const MAX_LLM_CHAT_CONTENT_LENGTH = 20000;
 const TTS_PROVIDERS = new Set<string>(VOICE_TTS_PROVIDERS);
 const ASR_PROVIDERS = new Set(['sherpa', 'openai']);
 const LLM_PROVIDERS = new Set(['openai', 'ollama']);
+const LLM_CHAT_CONTEXT_INSTRUCTION =
+  'Используй точные имена и зоны из списка и актуальные показания датчиков для ответа.';
 
 interface ITtsLabRequest {
   text: string;
@@ -41,6 +53,16 @@ interface IAsrLabRequest {
   pcm: Buffer;
   sampleRate: number;
   overrides: Record<string, unknown>;
+}
+
+interface ILlmChatMessageInput {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+interface ILlmChatLabRequest {
+  messages: ILlmChatMessageInput[];
+  llm?: Record<string, unknown>;
 }
 
 type TParseResult<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -197,6 +219,70 @@ const parseAsrModelsRequest = (body: unknown): TParseResult<Record<string, unkno
   return { ok: true, value: overrides };
 };
 
+const parseTtsModelsRequest = (body: unknown): TParseResult<Record<string, unknown>> => {
+  if (body === undefined || body === null) return { ok: true, value: {} };
+  if (!isRecord(body)) return { ok: false, error: 'JSON object is required' };
+  const overrides: Record<string, unknown> = {};
+  if (body.provider !== undefined) {
+    if (typeof body.provider !== 'string' || !TTS_PROVIDERS.has(body.provider)) {
+      return { ok: false, error: `provider must be ${VOICE_TTS_PROVIDERS.join(', ')}` };
+    }
+    overrides.provider = body.provider;
+  }
+  if (body.url !== undefined) {
+    if (typeof body.url !== 'string' || !body.url.trim()) {
+      return { ok: false, error: 'url must be a non-empty string' };
+    }
+    overrides.url = body.url.trim();
+  }
+  if (body.apiKey !== undefined) {
+    if (body.apiKey !== null && typeof body.apiKey !== 'string') {
+      return { ok: false, error: 'apiKey must be a string' };
+    }
+    overrides.apiKey = body.apiKey;
+  }
+  return { ok: true, value: overrides };
+};
+
+const parseLlmChatRequest = (body: unknown): TParseResult<ILlmChatLabRequest> => {
+  if (!isRecord(body)) return { ok: false, error: 'JSON object is required' };
+  const rawMessages = body.messages;
+  if (!Array.isArray(rawMessages) || !rawMessages.length) {
+    return { ok: false, error: 'messages must be a non-empty array' };
+  }
+  if (rawMessages.length > MAX_LLM_CHAT_MESSAGES) {
+    return { ok: false, error: `messages must contain at most ${MAX_LLM_CHAT_MESSAGES} entries` };
+  }
+  const messages: ILlmChatMessageInput[] = [];
+  let totalLength = 0;
+  for (let index = 0; index < rawMessages.length; index += 1) {
+    const entry = rawMessages[index];
+    if (!isRecord(entry)) return { ok: false, error: `messages[${index}] must be an object` };
+    if (entry.role !== 'user' && entry.role !== 'assistant') {
+      return { ok: false, error: `messages[${index}].role must be user or assistant` };
+    }
+    if (typeof entry.content !== 'string' || !entry.content.trim()) {
+      return { ok: false, error: `messages[${index}].content must be a non-empty string` };
+    }
+    totalLength += entry.content.length;
+    if (totalLength > MAX_LLM_CHAT_CONTENT_LENGTH) {
+      return { ok: false, error: `messages content must be at most ${MAX_LLM_CHAT_CONTENT_LENGTH} characters` };
+    }
+    messages.push({ role: entry.role, content: entry.content });
+  }
+  if (messages[messages.length - 1].role !== 'user') {
+    return { ok: false, error: 'last message must have role user' };
+  }
+  let llm: Record<string, unknown> | undefined;
+  if (body.llm !== undefined) {
+    if (!isRecord(body.llm)) return { ok: false, error: 'llm must be an object' };
+    const validationError = validateVoiceSettingsInput({ llm: body.llm });
+    if (validationError) return { ok: false, error: validationError };
+    llm = body.llm;
+  }
+  return { ok: true, value: { messages, llm } };
+};
+
 const parseLlmModelsRequest = (body: unknown): TParseResult<Record<string, unknown>> => {
   if (body === undefined || body === null) return { ok: true, value: {} };
   if (!isRecord(body)) return { ok: false, error: 'JSON object is required' };
@@ -262,7 +348,14 @@ const shortErrorMessage = (error: unknown): string => {
 
 const sendProviderError = (response: Response, error: unknown): void => {
   const message = shortErrorMessage(error);
-  const status = /timed out/i.test(message) ? 504 : 502;
+  const rawStatus = typeof error === 'object' && error !== null && 'status' in error
+    ? (error as { status?: unknown }).status
+    : undefined;
+  const status = typeof rawStatus === 'number' && rawStatus >= 400 && rawStatus <= 599
+    ? rawStatus
+    : /timed out/i.test(message)
+      ? 504
+      : 502;
   response.status(status).json({ error: message });
 };
 
@@ -274,9 +367,41 @@ const asrSettings = (base: IVoiceSettings, overrides: Record<string, unknown>) =
 
 export const createVoiceLabRouter = ({
   settings,
-  providers = createVoiceProviders,
+  providers,
+  localVoice,
+  deps,
 }: IVoiceLabRouterOptions) => {
   const router = Router();
+  const resolveProviders: TVoiceProvidersFactory = current => (
+    providers ? providers(current) : createVoiceProviders(current, localVoice ? { localVoice } : {})
+  );
+
+  const buildChatSystemPrompt = async (basePrompt: string): Promise<string> => {
+    if (typeof deps?.loadEntities !== 'function') return basePrompt;
+    let entities: IHaEntity[];
+    try {
+      const loaded = await deps.loadEntities();
+      entities = Array.isArray(loaded) ? loaded : [];
+    } catch {
+      return basePrompt;
+    }
+    if (!entities.length) return basePrompt;
+    const { devices, states } = renderVoicePromptContext(entities);
+    const parts: string[] = [];
+    if (basePrompt) parts.push(basePrompt);
+    let hasContext = false;
+    if (devices) {
+      parts.push(`Устройства (имя | зона):\n${devices}`);
+      hasContext = true;
+    }
+    if (states) {
+      parts.push(`Актуальные показания датчиков: ${states}`);
+      hasContext = true;
+    }
+    if (!hasContext) return basePrompt;
+    parts.push(LLM_CHAT_CONTEXT_INSTRUCTION);
+    return parts.join('\n\n');
+  };
 
   router.post('/tts', async (request: Request, response: Response) => {
     const parsed = parseTtsRequest(request.body);
@@ -286,12 +411,17 @@ export const createVoiceLabRouter = ({
     }
     const base = settings.get();
     const effective = ttsSettings(base, parsed.value.overrides);
-    if (!effective.url || !effective.model || !effective.voice) {
-      response.status(400).json({ error: 'tts url, model and voice must not be empty' });
+    const needsUrl = effective.provider === 'openai';
+    if ((needsUrl && !effective.url) || !effective.model || !effective.voice) {
+      response.status(400).json({
+        error: needsUrl
+          ? 'tts url, model and voice must not be empty'
+          : 'tts model and voice must not be empty',
+      });
       return;
     }
     try {
-      const factory = providers({ ...base, tts: effective });
+      const factory = resolveProviders({ ...base, tts: effective });
       const result = await factory.tts.synthesize(parsed.value.text);
       if (!result.pcm.length) {
         response.status(502).json({ error: 'TTS provider returned empty audio' });
@@ -311,6 +441,43 @@ export const createVoiceLabRouter = ({
     }
   });
 
+  router.post('/tts/models', async (request: Request, response: Response) => {
+    const parsed = parseTtsModelsRequest(request.body);
+    if (!parsed.ok) {
+      response.status(400).json({ error: parsed.error });
+      return;
+    }
+    const base = settings.get();
+    const effective = ttsSettings(base, parsed.value);
+    if (effective.provider !== 'openai') {
+      response.status(400).json({ error: 'provider must be openai' });
+      return;
+    }
+    if (!effective.url) {
+      response.status(400).json({ error: 'tts url must not be empty' });
+      return;
+    }
+    try {
+      const baseUrl = effective.url.trim().replace(/\/+$/, '');
+      const headers: Record<string, string> = {};
+      if (effective.apiKey.trim()) headers.Authorization = `Bearer ${effective.apiKey.trim()}`;
+      const result = await requestBuffer(
+        `${baseUrl}/models`,
+        { method: 'GET', headers },
+        VOICE_PROVIDER_TIMEOUTS.health,
+      );
+      const body = parseJsonResponse(result, 'TTS models');
+      const data = Array.isArray(body.data) ? body.data : [];
+      response.json({
+        models: data
+          .map(item => (isRecord(item) && typeof item.id === 'string' ? item.id.trim() : ''))
+          .filter(Boolean),
+      });
+    } catch (error) {
+      sendProviderError(response, error);
+    }
+  });
+
   router.post('/asr/models', async (request: Request, response: Response) => {
     const parsed = parseAsrModelsRequest(request.body);
     if (!parsed.ok) {
@@ -319,34 +486,23 @@ export const createVoiceLabRouter = ({
     }
     const base = settings.get();
     const effective = asrSettings(base, parsed.value);
-    if (!effective.url) {
+    if (effective.provider === 'openai' && !effective.url) {
       response.status(400).json({ error: 'asr url must not be empty' });
       return;
     }
     try {
-      const baseUrl = effective.url.trim().replace(/\/+$/, '');
       if (effective.provider === 'sherpa') {
-        const result = await requestBuffer(
-          `${baseUrl}/health`,
-          { method: 'GET' },
-          VOICE_PROVIDER_TIMEOUTS.health,
-        );
-        const body = parseJsonResponse(result, 'ASR health');
-        const asrInfo = isRecord(body.asr) ? body.asr : {};
-        const rawModels = Array.isArray(asrInfo.availableModels)
-          ? asrInfo.availableModels
-          : Array.isArray(asrInfo.models)
-            ? asrInfo.models
-            : [];
+        const runtime = localVoice ?? getLocalVoiceRuntime();
+        const status = await runtime.health({ kind: 'asr' });
         response.json({
-          models: rawModels
-            .filter((item): item is string => typeof item === 'string')
+          models: (status.asrModels ?? [])
             .map(item => item.trim())
             .filter(Boolean),
         });
         return;
       }
       if (effective.provider === 'openai') {
+        const baseUrl = effective.url.trim().replace(/\/+$/, '');
         const headers: Record<string, string> = {};
         if (effective.apiKey.trim()) headers.Authorization = `Bearer ${effective.apiKey.trim()}`;
         const result = await requestBuffer(
@@ -369,6 +525,36 @@ export const createVoiceLabRouter = ({
     }
   });
 
+  router.post('/llm/chat', async (request: Request, response: Response) => {
+    const parsed = parseLlmChatRequest(request.body);
+    if (!parsed.ok) {
+      response.status(400).json({ error: parsed.error });
+      return;
+    }
+    const base = settings.get();
+    const rawLlm = parsed.value.llm;
+    const effective = normalizeVoiceSettings(rawLlm ? { llm: rawLlm } : {}, base).llm;
+    if (!effective.url.trim()) {
+      response.status(400).json({ error: 'llm url must not be empty' });
+      return;
+    }
+    if (!effective.model.trim()) {
+      response.status(400).json({ error: 'llm model must not be empty' });
+      return;
+    }
+    const messages: ILlmMessage[] = [];
+    const systemPrompt = await buildChatSystemPrompt(effective.systemPrompt.trim());
+    if (systemPrompt) messages.push({ role: 'system', content: systemPrompt });
+    for (const message of parsed.value.messages) messages.push(message);
+    try {
+      const factory = resolveProviders({ ...base, llm: effective });
+      const result = await factory.llm.chat(messages, [], undefined);
+      response.json({ content: typeof result.content === 'string' ? result.content : '' });
+    } catch (error) {
+      sendProviderError(response, error);
+    }
+  });
+
   router.post('/llm/models', async (request: Request, response: Response) => {
     const parsed = parseLlmModelsRequest(request.body);
     if (!parsed.ok) {
@@ -382,16 +568,30 @@ export const createVoiceLabRouter = ({
       return;
     }
     try {
-      const factory = providers({ ...base, llm: effective });
+      const factory = resolveProviders({ ...base, llm: effective });
       if (!factory.llm.listModels) {
         response.status(502).json({ error: 'Provider does not support model listing' });
         return;
       }
-      const models = await factory.llm.listModels();
+      const loadedModelsPromise = (async (): Promise<unknown> => {
+        try {
+          return await factory.llm.listLoadedModels?.();
+        } catch {
+          return [];
+        }
+      })();
+      const [models, loadedModels] = await Promise.all([
+        factory.llm.listModels(),
+        loadedModelsPromise,
+      ]);
+      const loaded = Array.isArray(loadedModels)
+        ? loadedModels.filter((item): item is string => typeof item === 'string')
+        : [];
       response.json({
         models: Array.isArray(models)
           ? models.filter((item): item is string => typeof item === 'string')
           : [],
+        loaded,
       });
     } catch (error) {
       sendProviderError(response, error);
@@ -406,12 +606,15 @@ export const createVoiceLabRouter = ({
     }
     const base = settings.get();
     const effective = asrSettings(base, parsed.value.overrides);
-    if (!effective.url || !effective.model) {
-      response.status(400).json({ error: 'asr url and model must not be empty' });
+    const needsUrl = effective.provider === 'openai';
+    if ((needsUrl && !effective.url) || !effective.model) {
+      response.status(400).json({
+        error: needsUrl ? 'asr url and model must not be empty' : 'asr model must not be empty',
+      });
       return;
     }
     try {
-      const factory = providers({ ...base, asr: effective });
+      const factory = resolveProviders({ ...base, asr: effective });
       const text = await factory.asr.transcribe(parsed.value.pcm, parsed.value.sampleRate);
       response.json({ text: typeof text === 'string' ? text : '' });
     } catch (error) {

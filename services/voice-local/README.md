@@ -1,10 +1,17 @@
 # Vuesp voice-local
 
-Локальный сайдкар для режима `orchestrator` хаба Vuesp: ASR на `sherpa-onnx` (streaming zipformer, offline NeMo GigaAM v4, Parakeet и Whisper), VAD на Silero VAD, определение конца реплики на Smart Turn v3.2, TTS на `piper-tts` (VITS/piper) и `GigaEdge` (`kesha-engine`) на одном HTTP-порту `127.0.0.1:8765`.
+> **Legacy/dev-инструмент.** Хаб больше не использует этот Python-сайдкар и
+> в поставку (npm-пакет и desktop-сборку) он не входит. Локальный голос хаба
+> выполняется на Node через `sherpa-onnx-node` и `voice-worker.cjs`
+> (`worker_threads`), без Python и отдельного сервиса или порта `8765`.
+> Python, venv и HTTP-порт `127.0.0.1:8765` нужны только для автономного
+> запуска и отладки самого сайдкара.
+
+Локальный сайдкар (legacy) для автономного запуска: ASR на `sherpa-onnx` (streaming zipformer, offline NeMo GigaAM v4, Parakeet и Whisper), VAD на Silero VAD, определение конца реплики на Smart Turn v3.2, TTS на `piper-tts` (VITS/piper) и `GigaEdge` (`kesha-engine`) на одном HTTP-порту `127.0.0.1:8765`.
 
 ## Установка
 
-Требуется Python 3.10-3.12: для `sherpa-onnx==2.0.4` нет wheel под более новые версии (например, 3.14). `install.sh` сам выбирает подходящий интерпретатор из `python3.12`, `python3.11`, `python3.10`, `python3`; можно указать явно через `VOICE_PYTHON`.
+Для автономного запуска сайдкара требуется Python 3.10-3.12: для `sherpa-onnx==2.0.4` нет wheel под более новые версии (например, 3.14). `install.sh` сам выбирает подходящий интерпретатор из `python3.12`, `python3.11`, `python3.10`, `python3`; можно указать явно через `VOICE_PYTHON`.
 
 ```bash
 cd services/voice-local
@@ -16,7 +23,7 @@ cd services/voice-local
 
 Модели Parakeet TDT 0.6B v3 и Parakeet Ultra (`sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8`, `sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8`; 25 европейских языков, включая русский; offline NeMo через `sherpa-onnx`, лицензия CC-BY-4.0 с указанием авторства) устанавливаются из каталога на странице `/voice/models/` (в `fetch-models.sh` не входят).
 
-`fetch-models.sh` ставит две русские streaming ASR-модели (`sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16` и `sherpa-onnx-streaming-zipformer-small-ru-vosk-2025-08-16`), билингвальную offline-модель GigaAM v4 ru-en (`sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28`, RU+EN, MIT, поддерживает английские и смешанные фразы, с пунктуацией), а также Whisper (`sherpa-onnx-whisper-<variant>` при наличии в `$VOICE_MODELS_DIR`: `tiny`, `base`, `small`, `turbo`) и четыре русских голоса piper: `dmitri`, `irina`, `denis`, `ruslan` (`vits-piper-ru_RU-<voice>-medium`). Выбор голоса — полями модели/голоса в UI (раздел «Голосовой ассистент» → Синтез).
+`fetch-models.sh` ставит две русские streaming ASR-модели (`sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16` и `sherpa-onnx-streaming-zipformer-small-ru-vosk-2025-08-16`), билингвальную offline-модель GigaAM v4 ru-en (`sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28`, RU+EN, MIT, поддерживает английские и смешанные фразы, с пунктуацией), а также Whisper (`sherpa-onnx-whisper-<variant>` при наличии в `$VOICE_MODELS_DIR`: `tiny`, `base`, `small`, `turbo`) и четыре русских голоса piper: `dmitri`, `irina`, `denis`, `ruslan` (`vits-piper-ru_RU-<voice>-medium`). В хабе выбор голоса — полями модели/голоса в UI (раздел «Голосовой ассистент» → Синтез); в автономном legacy-сайдкаре голос передаётся в запросе `/synthesize`.
 
 `install-gigaedge.sh` скачивает `kesha-engine` (release `v2.13.0`, `kesha-engine-linux-x64`) и модель `drakulavich/gigaedge-tts-ru` (pinned revision, кэш `$VOICE_KESHA_CACHE_DIR/models/gigaedge-ru`). Доступны голоса `ru-giga-f01` (женский) и `ru-giga-m01` (мужской), выход 24 кГц. Скрипт идемпотентен: уже установленные файлы пропускаются.
 
@@ -171,4 +178,4 @@ Silero VAD v5 (окно 512 сэмплов + 64 сэмпла контекста,
 
 `kesha-engine` распространяется по MIT; модель `drakulavich/gigaedge-tts-ru` — `mit-and-others`: голосовые графы под MIT, остальные файлы сохраняют свои лицензии (Apache-2.0, MIT, CC BY-SA 4.0, BSD-style, CC0). Полный перечень — в `NOTICE` и каталоге `licenses/` внутри `$VOICE_KESHA_CACHE_DIR/models/gigaedge-ru`.
 
-Затем укажите это имя в настройках голоса хаба (раздел «Голосовой ассистент» → Настройки).
+Хаб берёт модели из своего каталога моделей (по умолчанию `~/.local/share/vuesp-voice/models` или `VOICE_MODELS_DIR`); новую модель для хаба проще установить со страницы `/voice/models/`. Для автономного запуска legacy-сайдкара передайте имя модели в запросе (поле `model`, а для piper — при необходимости `voice`).

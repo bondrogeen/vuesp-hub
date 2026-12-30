@@ -57,6 +57,25 @@ export const formatBytes = (bytes: number | null | undefined): string => {
 export const voiceEngineValuesForKind = (kind: TVoiceModelKind): readonly TVoiceModelEngine[] =>
   VOICE_MODEL_ENGINES_BY_KIND[kind];
 
+const PIPER_VOICE_MODEL_ID_RE = /^vits-piper-ru_RU-(.+)-medium$/;
+
+export const parsePiperVoiceModelId = (modelId: string): string | null => {
+  const match = PIPER_VOICE_MODEL_ID_RE.exec(modelId.trim());
+  return match?.[1] ?? null;
+};
+
+export const findInstalledVoiceModel = (
+  installed: readonly IVoiceModelInstalled[],
+  kind: TVoiceModelKind,
+  modelId: string,
+): IVoiceModelInstalled | undefined => {
+  const target = modelId.trim();
+  if (!target) return undefined;
+  return installed.find(item =>
+    item.kind === kind
+    && (item.modelId === target || item.id === target));
+};
+
 export const defaultVoiceEngineForKind = (kind: TVoiceModelKind): TVoiceModelEngine =>
   VOICE_MODEL_ENGINES_BY_KIND[kind][0]!;
 

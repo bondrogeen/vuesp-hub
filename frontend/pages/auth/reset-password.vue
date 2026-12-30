@@ -9,7 +9,7 @@
       <p class="mb-6 text-sm text-gray-dark-25 dark:text-gray-main">{{ t('auth.forgotPasswordSubtitle') }}</p>
 
       <form class="flex flex-col gap-3" @submit.prevent>
-        <VTextField v-model="email" :label="t('auth.email')" type="email" />
+        <VTextField v-model="email" :label="t('auth.email')" type="email" hide-message />
 
         <VButton color="blue" block>{{ t('auth.sendResetLink') }}</VButton>
       </form>

@@ -85,32 +85,357 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const has = (value: Record<string, unknown>, key: string): boolean => Object.prototype.hasOwnProperty.call(value, key);
 
+const LATIN_HOMOGLYPHS: Record<string, string> = {
+  a: 'а',
+  b: 'в',
+  c: 'с',
+  e: 'е',
+  h: 'н',
+  k: 'к',
+  m: 'м',
+  o: 'о',
+  p: 'р',
+  r: 'р',
+  t: 'т',
+  x: 'х',
+  y: 'у',
+  z: 'з',
+};
+
+const WILDCARD_VALUES = new Set(['all', 'все', 'весь', 'вся', 'всё']);
+
+const GENERIC_TARGET_TOKENS = new Set([
+  'устройство',
+  'устройства',
+  'устройств',
+  'устройствами',
+  'прибор',
+  'приборы',
+  'девайс',
+  'девайсы',
+  'всё',
+  'все',
+]);
+
+const RU_ENDINGS = [
+  'ами', 'ями', 'ого', 'его', 'ому', 'ему', 'ыми', 'ими', 'ую', 'юю',
+  'ая', 'яя', 'ое', 'ее', 'ой', 'ей', 'ый', 'ий', 'ом', 'ем',
+  'ам', 'ям', 'ах', 'ях', 'ью', 'а', 'я', 'о', 'е', 'у', 'ю', 'ы', 'и',
+];
+
+const MATCH_NO = 4;
+const MATCH_EXACT = 0;
+const MATCH_STEM = 1;
+const MATCH_CONTAIN = 2;
+
+const stripMatchPunctuation = (value: string): string =>
+  value.replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, '').trim();
+
+const normalizeRawText = (value: string): string =>
+  stripMatchPunctuation(
+    value
+      .trim()
+      .toLowerCase()
+      .replace(/ё/g, 'е')
+      .replace(/\s+/g, ' '),
+  );
+
+const mapHomoglyphs = (value: string): string =>
+  value.replace(/[a-z]/g, char => LATIN_HOMOGLYPHS[char] ?? char);
+
+const TOKEN_ALIASES: Record<string, string> = {
+  'роли': 'реле',
+  'роле': 'реле',
+  'роля': 'реле',
+  'ролы': 'реле',
+  'ролей': 'реле',
+  'рели': 'реле',
+  'риле': 'реле',
+  'рили': 'реле',
+  'рэле': 'реле',
+  'реля': 'реле',
+  'равно': 'реле',
+  'сероле': 'реле',
+  'сереле': 'реле',
+};
+
+const normalizeTokenAliases = (value: string): string =>
+  value
+    .split(/\s+/)
+    .map(token => TOKEN_ALIASES[token.toLowerCase()] ?? token)
+    .join(' ');
+
+/** Normalizes name/area text for fuzzy matching. */
+export const normalizeMatchText = (value: string): string =>
+  normalizeTokenAliases(mapHomoglyphs(normalizeRawText(value)));
+
+const stemWord = (word: string): string => {
+  if (word.length < 4) return word;
+  for (const ending of RU_ENDINGS) {
+    if (word.endsWith(ending) && word.length - ending.length >= 3) {
+      return word.slice(0, -ending.length);
+    }
+  }
+  return word;
+};
+
+const tokenizeMatchText = (value: string): string[] =>
+  value.split(/[\s\p{P}\p{S}]+/u).filter(Boolean);
+
+const stemMatchText = (value: string): string =>
+  tokenizeMatchText(value).map(stemWord).join(' ');
+
+const tokenMatches = (candidateToken: string, queryToken: string): boolean => {
+  if (candidateToken === queryToken) return true;
+  if (stemWord(candidateToken) === stemWord(queryToken)) return true;
+  const shorter = candidateToken.length <= queryToken.length ? candidateToken : queryToken;
+  const longer = candidateToken.length <= queryToken.length ? queryToken : candidateToken;
+  if (shorter.length < 3) return false;
+  if (longer.includes(shorter)) return true;
+  const shorterStem = stemWord(shorter);
+  const longerStem = stemWord(longer);
+  return shorterStem.length >= 3 && longerStem.includes(shorterStem);
+};
+
+const matchTextTier = (candidate: string, query: string): number => {
+  if (!candidate || !query) return MATCH_NO;
+  const rawCandidate = normalizeRawText(candidate);
+  const rawQuery = normalizeRawText(query);
+  if (rawCandidate && rawCandidate === rawQuery) return MATCH_EXACT;
+  const normalizedCandidate = normalizeMatchText(candidate);
+  const normalizedQuery = normalizeMatchText(query);
+  if (normalizedCandidate && normalizedCandidate === normalizedQuery) return MATCH_EXACT;
+  const stemmedCandidate = stemMatchText(normalizedCandidate);
+  const stemmedQuery = stemMatchText(normalizedQuery);
+  if (stemmedCandidate && stemmedCandidate === stemmedQuery) return MATCH_STEM;
+  const candidateTokens = tokenizeMatchText(normalizedCandidate);
+  const queryTokens = tokenizeMatchText(normalizedQuery);
+  if (!candidateTokens.length || !queryTokens.length) return MATCH_NO;
+  const matchesAllTokens = queryTokens.every(queryToken =>
+    candidateTokens.some(candidateToken => tokenMatches(candidateToken, queryToken)),
+  );
+  return matchesAllTokens ? MATCH_CONTAIN : MATCH_NO;
+};
+
+/** Returns true when one of the candidate texts matches the query (exact, stem or contains/token). */
+export const matchesEntityText = (
+  candidate: string | readonly string[],
+  query: string,
+): boolean => {
+  if (!query.trim()) return false;
+  const candidates: readonly string[] = typeof candidate === 'string' ? [candidate] : candidate;
+  return candidates.some(item => typeof item === 'string' && matchTextTier(item, query) < MATCH_NO);
+};
+
+const isNumericToken = (token: string): boolean => /^\d+$/.test(token);
+
+const significantTokens = (value: string): string[] =>
+  tokenizeMatchText(normalizeMatchText(value)).filter(token => token.length >= 3 || isNumericToken(token));
+
+const tokensMentioned = (candidate: string, textToken: string): boolean => {
+  if (isNumericToken(candidate) || isNumericToken(textToken)) return candidate === textToken;
+  return tokenMatches(candidate, textToken);
+};
+
+const BROADCAST_UTTERANCE_TOKENS = new Set(
+  [
+    'все',
+    'всё',
+    'весь',
+    'вся',
+    'всех',
+    'устройства',
+    'устройство',
+    'устройств',
+    'приборы',
+    'прибор',
+    'девайсы',
+    'девайс',
+  ].flatMap(token => {
+    const normalized = normalizeMatchText(token);
+    return [normalized, stemWord(normalized)];
+  }),
+);
+
+/** Returns true when any significant token of the needle occurs in the text. */
+export const isTextMentionedInText = (needle: string, text: string): boolean => {
+  if (typeof needle !== 'string' || !needle.trim() || typeof text !== 'string' || !text.trim()) return false;
+  const needleTokens = significantTokens(needle);
+  if (!needleTokens.length) return false;
+  const textTokens = tokenizeMatchText(normalizeMatchText(text));
+  if (!textTokens.length) return false;
+  return needleTokens.some(candidate =>
+    textTokens.some(textToken => tokensMentioned(candidate, textToken)),
+  );
+};
+
+/** Returns true when the entity name, one of its aliases or its area is mentioned in the text. */
+export const isEntityMentionedInText = (entity: IHaEntity, text: string): boolean => {
+  if (!text.trim()) return false;
+  const textTokens = tokenizeMatchText(normalizeMatchText(text));
+  if (!textTokens.length) return false;
+  const sources: string[] = [entity.name, entity.area];
+  const aliases = entity.attributes.aliases;
+  if (Array.isArray(aliases)) {
+    for (const alias of aliases) {
+      if (typeof alias === 'string') sources.push(alias);
+    }
+  } else if (typeof aliases === 'string') {
+    sources.push(aliases);
+  }
+  const entityTokens = new Set<string>();
+  for (const source of sources) {
+    if (typeof source !== 'string' || !source.trim()) continue;
+    for (const token of significantTokens(source)) entityTokens.add(token);
+  }
+  if (!entityTokens.size) return false;
+  for (const candidate of entityTokens) {
+    if (textTokens.some(textToken => tokensMentioned(candidate, textToken))) return true;
+  }
+  return false;
+};
+
+/** Returns true when the utterance addresses all devices or devices generically. */
+export const isBroadcastUtterance = (text: string): boolean => {
+  const tokens = tokenizeMatchText(normalizeMatchText(text));
+  return tokens.some(token =>
+    BROADCAST_UTTERANCE_TOKENS.has(token) || BROADCAST_UTTERANCE_TOKENS.has(stemWord(token)),
+  );
+};
+
+const isWildcardValue = (value: string): boolean => {
+  const raw = value.trim().toLowerCase();
+  if (!raw) return false;
+  return WILDCARD_VALUES.has(raw) || WILDCARD_VALUES.has(normalizeMatchText(raw));
+};
+
+const entityNameTier = (entity: IHaEntity, query: string): number => {
+  let best = matchTextTier(entity.name, query);
+  const aliases = entity.attributes.aliases;
+  if (Array.isArray(aliases)) {
+    for (const alias of aliases) {
+      if (typeof alias !== 'string') continue;
+      const tier = matchTextTier(alias, query);
+      if (tier < best) best = tier;
+      if (best === MATCH_EXACT) break;
+    }
+  }
+  return best;
+};
+
+const selectBestTier = (
+  entities: readonly IHaEntity[],
+  query: string,
+  tierOf: (entity: IHaEntity, query: string) => number,
+): IHaEntity[] => {
+  if (!query) return [...entities];
+  let bestTier = MATCH_NO;
+  const matched: IHaEntity[] = [];
+  for (const entity of entities) {
+    const tier = tierOf(entity, query);
+    if (tier >= MATCH_NO) continue;
+    if (tier < bestTier) {
+      bestTier = tier;
+      matched.length = 0;
+    }
+    if (tier === bestTier) matched.push(entity);
+  }
+  return matched;
+};
+
+const argumentText = (value: unknown): string =>
+  typeof value === 'string' ? value : value == null ? '' : String(value);
+
+const normalizeTargetToken = (value: string): string =>
+  mapHomoglyphs(value.trim().toLowerCase()).replace(/ё/g, 'е');
+
+/**
+ * Resolves a `name` argument to an entity name query. Leading wildcard tokens
+ * (`все`, `весь`, `вся`, `всё`, `all`) are stripped; an empty or generic
+ * remainder means "all targets" (empty string).
+ */
+export const resolveNameFilter = (value: unknown): string => {
+  const raw = argumentText(value).trim();
+  if (!raw || isWildcardValue(raw)) return '';
+  const tokens = raw.split(/[\s\p{P}\p{S}]+/u).filter(Boolean);
+  if (!tokens.length) return '';
+  if (!isWildcardValue(tokens[0]!)) return raw;
+  let index = 1;
+  while (index < tokens.length && isWildcardValue(tokens[index]!)) index += 1;
+  const remaining = tokens.slice(index);
+  if (!remaining.length) return '';
+  if (remaining.length === 1 && GENERIC_TARGET_TOKENS.has(normalizeTargetToken(remaining[0]!))) {
+    return '';
+  }
+  return remaining.join(' ');
+};
+
+const parseTargetDomains = (value: unknown): string[] => {
+  const rawDomains = typeof value === 'string'
+    ? [value]
+    : Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === 'string')
+      : value
+        ? [String(value)]
+        : [];
+  const domainValues = rawDomains
+    .map(item => item.trim().toLowerCase())
+    .filter(Boolean);
+  return domainValues.some(item => isWildcardValue(item)) ? [] : domainValues;
+};
+
+const KNOWN_DOMAIN_TOKENS = [
+  'light',
+  'switch',
+  'sensor',
+  'binary_sensor',
+  'cover',
+  'valve',
+  'climate',
+  'vacuum',
+  'fan',
+  'humidifier',
+  'media_player',
+] as const;
+
+const KNOWN_DOMAIN_BY_TEXT = new Map<string, string>();
+for (const domain of KNOWN_DOMAIN_TOKENS) {
+  KNOWN_DOMAIN_BY_TEXT.set(domain, domain);
+  KNOWN_DOMAIN_BY_TEXT.set(normalizeMatchText(domain), domain);
+}
+
+const knownDomainToken = (value: unknown): string | null => {
+  const raw = argumentText(value).trim().toLowerCase();
+  if (!raw) return null;
+  return KNOWN_DOMAIN_BY_TEXT.get(raw) ?? KNOWN_DOMAIN_BY_TEXT.get(normalizeMatchText(raw)) ?? null;
+};
+
 export const filterTargets = (
   entities: readonly IHaEntity[],
   argumentsValue: Record<string, unknown>,
 ): IHaEntity[] => {
-  const rawName = argumentsValue.name;
-  const name = (typeof rawName === 'string' ? rawName : rawName == null ? '' : String(rawName)).trim().toLowerCase();
-  const rawArea = argumentsValue.area;
-  const area = (typeof rawArea === 'string' ? rawArea : rawArea == null ? '' : String(rawArea)).toLowerCase();
-  const rawDomain = argumentsValue.domain;
-  const domains = typeof rawDomain === 'string'
-    ? [rawDomain]
-    : Array.isArray(rawDomain)
-      ? rawDomain.filter((value): value is string => typeof value === 'string')
-      : rawDomain
-        ? [String(rawDomain)]
-        : [];
-  return entities.filter(entity => {
-    if (name) {
-      const aliases = entity.attributes.aliases;
-      const matchesAlias = Array.isArray(aliases)
-        && aliases.some(alias => typeof alias === 'string' && alias.trim().toLowerCase() === name);
-      if (entity.name.trim().toLowerCase() !== name && !matchesAlias) return false;
-    }
-    return (!area || entity.area.toLowerCase() === area)
-      && (!domains.length || domains.includes(entity.domain));
-  });
+  const name = resolveNameFilter(argumentsValue.name);
+  const rawArea = argumentText(argumentsValue.area).trim();
+  const area = !rawArea || isWildcardValue(rawArea) ? '' : rawArea;
+  const domains = parseTargetDomains(argumentsValue.domain);
+
+  const byDomain = (items: readonly IHaEntity[]): IHaEntity[] =>
+    domains.length ? items.filter(entity => domains.includes(entity.domain)) : [...items];
+  const byArea = (items: readonly IHaEntity[]): IHaEntity[] =>
+    area
+      ? selectBestTier(items, area, (entity, query) => matchTextTier(entity.area, query))
+      : [...items];
+
+  if (name) {
+    const nameMatches = selectBestTier(entities, name, entityNameTier);
+    if (!nameMatches.length) return [];
+    const scoped = byDomain(nameMatches);
+    if (!area) return scoped;
+    const areaMatches = selectBestTier(scoped, area, (entity, query) => matchTextTier(entity.area, query));
+    return areaMatches.length ? areaMatches : scoped;
+  }
+
+  return byArea(byDomain(entities));
 };
 
 const toolName = (tool: string): string => tool.split('__').pop() ?? tool;
@@ -159,6 +484,30 @@ const planTurn = (tool: string, entity: IHaEntity, on: boolean): IPlannedCall =>
     throw doesNotApply(tool, entity);
   }
   throw doesNotApply(tool, entity);
+};
+
+const isTurnActuatable = (entity: IHaEntity): boolean => {
+  if (entity.domain === 'light') {
+    return entity.write?.kind === 'number' || entity.write?.kind === 'bool';
+  }
+  if (entity.domain === 'switch') {
+    return entity.write?.kind === 'bool';
+  }
+  if (entity.domain === 'cover') {
+    if (entity.position) return true;
+    return entity.write?.kind === 'enum'
+      && entity.write.openValue !== undefined
+      && entity.write.closeValue !== undefined;
+  }
+  if (entity.domain === 'valve') {
+    if (entity.write?.kind === 'enum'
+      && entity.write.openValue !== undefined
+      && entity.write.closeValue !== undefined) {
+      return true;
+    }
+    return Boolean(entity.position);
+  }
+  return false;
 };
 
 const planIntent = (tool: string, entity: IHaEntity, argumentsValue: Record<string, unknown>): IPlannedCall | null => {
@@ -239,7 +588,44 @@ const callTool = async (
   }
   const argumentsRecord = argumentsValue;
   const entities = await deps.loadEntities();
-  const found = filterTargets(entities, argumentsRecord);
+  let found = filterTargets(entities, argumentsRecord);
+
+  if (!found.length) {
+    const domainToken = knownDomainToken(argumentsRecord.name);
+    if (domainToken) {
+      const retryArguments: Record<string, unknown> = { ...argumentsRecord };
+      delete retryArguments.name;
+      const rawDomain = retryArguments.domain;
+      const currentDomains = typeof rawDomain === 'string'
+        ? [rawDomain]
+        : Array.isArray(rawDomain)
+          ? rawDomain.filter((value): value is string => typeof value === 'string')
+          : rawDomain != null
+            ? [String(rawDomain)]
+            : [];
+      const hasDomain = currentDomains.some(value => value.trim().toLowerCase() === domainToken);
+      if (!hasDomain) {
+        retryArguments.domain = [...currentDomains, domainToken];
+      }
+      found = filterTargets(entities, retryArguments);
+    }
+  }
+
+  const isTurnIntent = tool === 'intent__HassTurnOn' || tool === 'intent__HassTurnOff';
+  if (
+    isTurnIntent
+    && !resolveNameFilter(argumentsRecord.name)
+    && parseTargetDomains(argumentsRecord.domain).length === 0
+  ) {
+    found = found.filter(isTurnActuatable);
+  }
+  if (
+    isTurnIntent
+    && found.some(isTurnActuatable)
+    && found.some(entity => !isTurnActuatable(entity))
+  ) {
+    found = found.filter(isTurnActuatable);
+  }
 
   if (tool === READ_TOOL) {
     if (!found.length) return JSON.stringify({ success: false, error: 'No entities matched' });
@@ -253,8 +639,18 @@ const callTool = async (
   // Validate every target before executing anything: all or nothing, as Home Assistant does.
   const planned = found.map(entity => ({ entity, call: planIntent(tool, entity, argumentsRecord) }));
 
+  const tolerant = isTurnIntent
+    && (!resolveNameFilter(argumentsRecord.name) || found.length > 1);
   const success: Array<{ name: string; type: 'area' | 'entity'; id: string }> = [];
-  if (typeof argumentsRecord.area === 'string' && argumentsRecord.area && found[0]) {
+  const failed: Array<{ name: string; type: 'entity'; id: string }> = [];
+  let firstError: Error | null = null;
+  const rawArea = argumentsRecord.area;
+  if (
+    typeof rawArea === 'string'
+    && rawArea.trim()
+    && !isWildcardValue(rawArea)
+    && found[0]
+  ) {
     const area = found[0].area;
     success.push({ name: area, type: 'area', id: area.toLowerCase() });
   }
@@ -270,23 +666,33 @@ const callTool = async (
           ? { logicalId: call.target.logicalId, capability: call.target.capability }
           : {}),
       });
+      let failure: string | null = null;
       if (result.status === 'failed' || result.status === 'partial') {
-        throw new Error(`${entity.name}: ${result.error?.message ?? (result.status === 'partial' ? 'Action partially failed' : 'Action failed')}`);
+        failure = `${entity.name}: ${result.error?.message ?? (result.status === 'partial' ? 'Action partially failed' : 'Action failed')}`;
+      } else if (result.status === 'timeout') {
+        failure = `${entity.name}: ${result.error?.message ?? 'Device did not confirm the command in time'}`;
+      } else if (result.pending) {
+        failure = `${entity.name}: device is offline, command queued`;
       }
-      if (result.status === 'timeout') {
-        throw new Error(`${entity.name}: ${result.error?.message ?? 'Device did not confirm the command in time'}`);
-      }
-      if (result.pending) {
-        throw new Error(`${entity.name}: device is offline, command queued`);
+      if (failure) {
+        const error = new Error(failure);
+        if (!tolerant) throw error;
+        if (!firstError) firstError = error;
+        failed.push({ name: entity.name, type: 'entity', id: entity.id });
+        continue;
       }
     }
     success.push({ name: entity.name, type: 'entity', id: entity.id });
   }
 
+  if (tolerant && firstError && !success.some(entry => entry.type === 'entity')) {
+    throw firstError;
+  }
+
   return JSON.stringify({
     speech: {},
     response_type: 'action_done',
-    data: { success, failed: [] },
+    data: { success, failed },
   });
 };
 
@@ -296,14 +702,49 @@ export interface IVoiceToolDescription {
   inputSchema: Record<string, unknown>;
 }
 
-const toolsList = (): IVoiceToolDescription[] =>
-  Object.entries(TOOLS).map(([name, definition]) => ({
-    name,
-    description: definition.description,
-    inputSchema: { type: 'object', properties: { ...TARGET, ...definition.extra } },
-  }));
+export interface IVoiceToolListOptions {
+  domains?: Iterable<string>;
+}
 
-export const listVoiceTools = (): IVoiceToolDescription[] => toolsList();
+const TOOL_DOMAIN_REQUIREMENTS: Record<string, readonly string[]> = {
+  [READ_TOOL]: [],
+  intent__HassTurnOn: ['light', 'switch', 'cover', 'valve'],
+  intent__HassTurnOff: ['light', 'switch', 'cover', 'valve'],
+  intent__HassSetPosition: ['cover', 'valve'],
+  intent__HassStopMoving: ['cover', 'valve'],
+  light__HassLightSet: ['light'],
+  vacuum__HassVacuumStart: ['vacuum'],
+  vacuum__HassVacuumReturnToBase: ['vacuum'],
+  climate__HassClimateSetTemperature: ['climate'],
+  media_player__HassSetVolume: ['media_player'],
+  media_player__HassMediaPlayerMute: ['media_player'],
+  media_player__HassMediaPlayerUnmute: ['media_player'],
+};
+
+const toolsList = (domains?: ReadonlySet<string>): IVoiceToolDescription[] =>
+  Object.entries(TOOLS)
+    .filter(([name]) => {
+      if (!domains) return true;
+      if (name === READ_TOOL) return true;
+      const required = TOOL_DOMAIN_REQUIREMENTS[name] ?? [];
+      if (!required.length) return true;
+      return required.some(domain => domains.has(domain));
+    })
+    .map(([name, definition]) => ({
+      name,
+      description: definition.description,
+      inputSchema: { type: 'object', properties: { ...TARGET, ...definition.extra } },
+    }));
+
+export const listVoiceTools = (options?: IVoiceToolListOptions): IVoiceToolDescription[] => {
+  if (options?.domains === undefined) return toolsList();
+  const domains = new Set<string>();
+  for (const domain of options.domains) {
+    const normalized = typeof domain === 'string' ? domain.trim().toLowerCase() : '';
+    if (normalized) domains.add(normalized);
+  }
+  return toolsList(domains);
+};
 
 export const callVoiceTool = (
   name: string,

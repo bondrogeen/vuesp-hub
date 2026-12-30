@@ -81,18 +81,19 @@
 
     <VDialog v-if="dialog" :title="dialogTitle" size="md" @close="closeDialog">
       <div class="grid grid-cols-1 gap-3">
-        <VTextField v-model="form.username" :label="t('admin.username')" autocomplete="off" />
+        <VTextField v-model="form.username" :label="t('admin.username')" autocomplete="off" hide-message />
         <VTextField
           v-model="form.password"
           :label="editing ? t('admin.newPassword') : t('admin.password')"
           type="password"
           autocomplete="new-password"
+          hide-message
         />
         <p class="-mt-1 text-xs text-gray-dark-25 dark:text-gray-main">
           {{ editing ? t('admin.passwordHint') : t('admin.passwordRule') }}
         </p>
 
-        <VSelect :model-value="roleLabel" :items="roleOptions" :label="t('admin.role')" @change="onRole" />
+        <VSelect :model-value="roleLabel" :items="roleOptions" :label="t('admin.role')" hide-message @change="onRole" />
 
         <div v-if="form.role === 'admin'" class="rounded-md bg-gray-light-30 px-3 py-2 text-xs text-gray-dark-25 dark:bg-white/5 dark:text-gray-main">
           {{ t('admin.adminHasAllPages') }}

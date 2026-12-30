@@ -4,13 +4,20 @@ import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { test } from 'node:test';
 
-import type {
-  IAsrProvider,
-  ILlmProvider,
-  ITtsProvider,
-  IVoiceProviders,
-  TVoiceProvidersFactory,
+import {
+  createVoiceProviders,
+  type IAsrProvider,
+  type ILlmMessage,
+  type ILlmProvider,
+  type ITtsProvider,
+  type IVoiceProviders,
+  type TVoiceProvidersFactory,
 } from '@server/modules/voice/providers.ts';
+import type {
+  ILocalVoiceHealth,
+  ILocalVoiceHealthPayload,
+  ILocalVoiceRuntime,
+} from '@server/modules/voice/localRuntime.ts';
 import { createVoiceSettings } from '@server/modules/voice/settings.ts';
 import { createVoiceLabRouter } from '@server/modules/voice/labRoutes.ts';
 import {
@@ -26,7 +33,18 @@ interface ILabState {
   ttsShouldFail: boolean;
   asrShouldFail: boolean;
   llmModelsFail: boolean;
+  llmLoadedModelsEnabled: boolean;
+  llmLoadedModelsFail: boolean;
+  llmLoadedModels: string[];
+  llmChatMessages: ILlmMessage[] | null;
+  llmChatTools: Array<Record<string, unknown>> | null;
+  llmChatSignalDefined: boolean;
+  llmChatContent: string;
+  llmChatError: string | null;
   asrCalls: Array<{ bytes: number; sampleRate: number }>;
+  localHealth: ILocalVoiceHealth;
+  localHealthError: Error | null;
+  localHealthCalls: Array<ILocalVoiceHealthPayload | undefined>;
 }
 
 const createLabApi = async () => {
@@ -61,7 +79,29 @@ const createLabApi = async () => {
     ttsShouldFail: false,
     asrShouldFail: false,
     llmModelsFail: false,
+    llmLoadedModelsEnabled: false,
+    llmLoadedModelsFail: false,
+    llmLoadedModels: [],
+    llmChatMessages: null,
+    llmChatTools: null,
+    llmChatSignalDefined: false,
+    llmChatContent: 'llm reply',
+    llmChatError: null,
     asrCalls: [],
+    localHealth: { ok: true, sherpa: true, piperComponent: true, asrModels: [] },
+    localHealthError: null,
+    localHealthCalls: [],
+  };
+
+  const localVoice: ILocalVoiceRuntime = {
+    transcribe: async () => 'local text',
+    synthesize: async () => ({ pcm: Buffer.from([1, 0, 2, 0]), sampleRate: 22_050 }),
+    health: async (payload, _signal) => {
+      state.localHealthCalls.push(payload);
+      if (state.localHealthError) throw state.localHealthError;
+      return state.localHealth;
+    },
+    shutdown: async () => undefined,
   };
 
   const providers: TVoiceProvidersFactory = current => {
@@ -81,11 +121,25 @@ const createLabApi = async () => {
       },
     };
     const llm: ILlmProvider = {
-      chat: async () => ({ content: '', toolCalls: [] }),
+      chat: async (messages, tools, signal) => {
+        state.llmChatMessages = messages;
+        state.llmChatTools = tools;
+        state.llmChatSignalDefined = signal !== undefined;
+        if (state.llmChatError) throw new Error(state.llmChatError);
+        return { content: state.llmChatContent, toolCalls: [] };
+      },
       listModels: async () => {
         if (state.llmModelsFail) throw new Error('models failed');
         return ['qwen2.5:7b-instruct', 'qwen3:8b'];
       },
+      ...(state.llmLoadedModelsEnabled
+        ? {
+            listLoadedModels: async () => {
+              if (state.llmLoadedModelsFail) throw new Error('loaded models failed');
+              return state.llmLoadedModels;
+            },
+          }
+        : {}),
     };
     return {
       asr,
@@ -101,7 +155,7 @@ const createLabApi = async () => {
 
   const app = express();
   app.use(createJsonBodyParser());
-  app.use('/api/v1/voice/lab', createVoiceLabRouter({ settings, providers }));
+  app.use('/api/v1/voice/lab', createVoiceLabRouter({ settings, providers, localVoice }));
   const server = createServer(app);
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -204,10 +258,11 @@ test('voice lab TTS returns WAV, applies overrides and handles api key rules', a
     assert.equal(api.state.lastSettings?.tts.model, 'gigaedge-ru');
     assert.equal(api.state.lastSettings?.tts.voice, 'ru-giga-f01');
     assert.equal(api.state.lastSettings?.tts.sampleRate, 24000);
+    assert.equal(api.state.lastSettings?.tts.url, '');
     assert.equal(api.state.lastSettings?.tts.apiKey, '');
 
-    // Saved settings stay untouched by temporary overrides.
-    assert.equal(api.settings.get().tts.url, 'http://saved-tts');
+    // Saved settings stay untouched by temporary overrides; local providers drop the URL.
+    assert.equal(api.settings.get().tts.url, '');
     assert.equal(api.settings.get().tts.model, 'saved-tts-model');
 
     const emptyText = await postJson(`${api.baseUrl}/tts`, { text: '   ' });
@@ -304,7 +359,7 @@ test('voice lab ASR decodes base64 PCM, applies overrides and handles errors', a
     assert.equal(api.state.lastSettings?.asr.provider, 'sherpa');
     assert.equal(api.state.lastSettings?.asr.apiKey, 'saved-asr-key');
     assert.equal(api.state.asrCalls[1]?.sampleRate, 16000);
-    assert.equal(api.settings.get().asr.url, 'http://saved-asr');
+    assert.equal(api.settings.get().asr.url, '');
 
     const dictionary = await postJson(`${api.baseUrl}/asr`, {
       pcmBase64,
@@ -418,9 +473,22 @@ test('voice lab LLM models endpoint lists models with overrides and api key rule
       url: 'http://override-llm',
     });
     assert.equal(sameProvider.status, 200);
-    assert.deepEqual(await sameProvider.json(), { models: ['qwen2.5:7b-instruct', 'qwen3:8b'] });
+    // Provider without listLoadedModels still returns an empty loaded list.
+    assert.deepEqual(await sameProvider.json(), {
+      models: ['qwen2.5:7b-instruct', 'qwen3:8b'],
+      loaded: [],
+    });
     assert.equal(api.state.lastSettings?.llm.provider, 'openai');
     assert.equal(api.state.lastSettings?.llm.url, 'http://override-llm');
+    // Different URL origin: the saved key is not reused.
+    assert.equal(api.state.lastSettings?.llm.apiKey, '');
+
+    const sameOrigin = await postJson(`${api.baseUrl}/llm/models`, {
+      url: 'http://saved-llm/v1/extra',
+    });
+    assert.equal(sameOrigin.status, 200);
+    assert.equal(api.state.lastSettings?.llm.url, 'http://saved-llm/v1/extra');
+    // Same origin, different path: the saved key is kept.
     assert.equal(api.state.lastSettings?.llm.apiKey, 'saved-llm-key');
 
     const changedProvider = await postJson(`${api.baseUrl}/llm/models`, {
@@ -452,6 +520,26 @@ test('voice lab LLM models endpoint lists models with overrides and api key rule
     const badHeaders = await postJson(`${api.baseUrl}/llm/models`, { extraHeaders: '{bad' });
     assert.equal(badHeaders.status, 400);
 
+    api.state.llmLoadedModelsEnabled = true;
+    api.state.llmLoadedModels = ['qwen2.5:7b-instruct', 'qwen3:8b'];
+    const withLoaded = await postJson(`${api.baseUrl}/llm/models`, {});
+    assert.equal(withLoaded.status, 200);
+    assert.deepEqual(await withLoaded.json(), {
+      models: ['qwen2.5:7b-instruct', 'qwen3:8b'],
+      loaded: ['qwen2.5:7b-instruct', 'qwen3:8b'],
+    });
+
+    api.state.llmLoadedModelsFail = true;
+    const loadedFailed = await postJson(`${api.baseUrl}/llm/models`, {});
+    assert.equal(loadedFailed.status, 200);
+    assert.deepEqual(await loadedFailed.json(), {
+      models: ['qwen2.5:7b-instruct', 'qwen3:8b'],
+      loaded: [],
+    });
+    api.state.llmLoadedModelsEnabled = false;
+    api.state.llmLoadedModelsFail = false;
+    api.state.llmLoadedModels = [];
+
     api.state.llmModelsFail = true;
     const failed = await postJson(`${api.baseUrl}/llm/models`, {});
     assert.equal(failed.status, 502);
@@ -461,7 +549,272 @@ test('voice lab LLM models endpoint lists models with overrides and api key rule
   }
 });
 
-test('voice lab ASR models endpoint lists sherpa and openai models with overrides', async () => {
+test('voice lab LLM chat applies overrides, prepends system prompt and keeps saved settings untouched', async () => {
+  const api = await createLabApi();
+  try {
+    api.state.llmChatContent = 'Ответ модели';
+    const response = await postJson(`${api.baseUrl}/llm/chat`, {
+      messages: [
+        { role: 'user', content: 'Привет' },
+        { role: 'assistant', content: 'Здравствуйте' },
+        { role: 'user', content: 'Как дела?' },
+      ],
+      llm: {
+        url: 'http://override-llm',
+        model: 'override-model',
+        temperature: 0.7,
+        topP: 0.9,
+        maxTokens: 256,
+        extraHeaders: '{"X-Test":"1"}',
+        extraBody: '{"foo":"bar"}',
+        systemPrompt: 'Ты тестовый ассистент.',
+      },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { content: 'Ответ модели' });
+    assert.deepEqual(api.state.llmChatMessages, [
+      { role: 'system', content: 'Ты тестовый ассистент.' },
+      { role: 'user', content: 'Привет' },
+      { role: 'assistant', content: 'Здравствуйте' },
+      { role: 'user', content: 'Как дела?' },
+    ]);
+    assert.deepEqual(api.state.llmChatTools, []);
+    assert.equal(api.state.llmChatSignalDefined, false);
+    assert.equal(api.state.lastSettings?.llm.provider, 'openai');
+    assert.equal(api.state.lastSettings?.llm.url, 'http://override-llm');
+    assert.equal(api.state.lastSettings?.llm.model, 'override-model');
+    assert.equal(api.state.lastSettings?.llm.temperature, 0.7);
+    assert.equal(api.state.lastSettings?.llm.topP, 0.9);
+    assert.equal(api.state.lastSettings?.llm.maxTokens, 256);
+    assert.equal(api.state.lastSettings?.llm.extraHeaders, '{"X-Test":"1"}');
+    assert.equal(api.state.lastSettings?.llm.extraBody, '{"foo":"bar"}');
+    assert.equal(api.state.lastSettings?.llm.systemPrompt, 'Ты тестовый ассистент.');
+    // Different origin: saved key is not reused.
+    assert.equal(api.state.lastSettings?.llm.apiKey, '');
+
+    // Saved settings stay untouched by temporary overrides.
+    assert.equal(api.settings.get().llm.url, 'http://saved-llm');
+    assert.equal(api.settings.get().llm.model, 'saved-llm-model');
+    assert.equal(api.settings.get().llm.apiKey, 'saved-llm-key');
+    assert.equal(api.settings.get().llm.temperature, 0.3);
+    assert.notEqual(api.settings.get().llm.systemPrompt, 'Ты тестовый ассистент.');
+
+    const sameOrigin = await postJson(`${api.baseUrl}/llm/chat`, {
+      messages: [{ role: 'user', content: 'Привет' }],
+      llm: {
+        url: 'http://saved-llm/v1/extra',
+        model: 'same-origin-model',
+      },
+    });
+    assert.equal(sameOrigin.status, 200);
+    assert.equal(api.state.lastSettings?.llm.url, 'http://saved-llm/v1/extra');
+    assert.equal(api.state.lastSettings?.llm.model, 'same-origin-model');
+    // Same origin, different path: saved key is kept.
+    assert.equal(api.state.lastSettings?.llm.apiKey, 'saved-llm-key');
+    // Saved systemPrompt is prepended when no override provides one.
+    assert.deepEqual(api.state.llmChatMessages, [
+      { role: 'system', content: api.settings.get().llm.systemPrompt },
+      { role: 'user', content: 'Привет' },
+    ]);
+
+    const changedOrigin = await postJson(`${api.baseUrl}/llm/chat`, {
+      messages: [{ role: 'user', content: 'Привет' }],
+      llm: { url: 'http://127.0.0.1:4321/v1', apiKey: '' },
+    });
+    assert.equal(changedOrigin.status, 200);
+    assert.equal(api.state.lastSettings?.llm.apiKey, '');
+
+    const explicitKey = await postJson(`${api.baseUrl}/llm/chat`, {
+      messages: [{ role: 'user', content: 'Привет' }],
+      llm: { url: 'http://127.0.0.1:4321/v1', apiKey: 'new-key' },
+    });
+    assert.equal(explicitKey.status, 200);
+    assert.equal(api.state.lastSettings?.llm.apiKey, 'new-key');
+
+    const nullKey = await postJson(`${api.baseUrl}/llm/chat`, {
+      messages: [{ role: 'user', content: 'Привет' }],
+      llm: { url: 'http://saved-llm/v1/extra', apiKey: null },
+    });
+    assert.equal(nullKey.status, 200);
+    assert.equal(api.state.lastSettings?.llm.apiKey, '');
+    assert.equal(api.settings.get().llm.apiKey, 'saved-llm-key');
+
+    const noSystem = await postJson(`${api.baseUrl}/llm/chat`, {
+      messages: [{ role: 'user', content: 'Привет' }],
+      llm: { systemPrompt: '' },
+    });
+    assert.equal(noSystem.status, 200);
+    assert.deepEqual(api.state.llmChatMessages, [{ role: 'user', content: 'Привет' }]);
+    assert.equal(api.state.lastSettings?.llm.apiKey, 'saved-llm-key');
+  } finally {
+    await api.close();
+  }
+});
+
+test('voice lab LLM chat returns 400 for invalid messages and llm overrides', async () => {
+  const api = await createLabApi();
+  try {
+    const cases: Array<{ path: string; body: unknown; pattern: RegExp }> = [
+      { path: '/llm/chat', body: {}, pattern: /messages/i },
+      { path: '/llm/chat', body: { messages: [] }, pattern: /messages/i },
+      { path: '/llm/chat', body: { messages: 'hi' }, pattern: /messages/i },
+      { path: '/llm/chat', body: { messages: [{ role: 'system', content: 'x' }] }, pattern: /role/i },
+      { path: '/llm/chat', body: { messages: [{ role: 'tool', content: 'x' }] }, pattern: /role/i },
+      { path: '/llm/chat', body: { messages: [{ role: 'user', content: '   ' }] }, pattern: /content/i },
+      { path: '/llm/chat', body: { messages: [{ role: 'user', content: 42 }] }, pattern: /content/i },
+      { path: '/llm/chat', body: { messages: [{ role: 'user' }] }, pattern: /content/i },
+      { path: '/llm/chat', body: { messages: 'x', llm: [] }, pattern: /messages/i },
+      {
+        path: '/llm/chat',
+        body: { messages: [{ role: 'user', content: 'x' }], llm: [] },
+        pattern: /llm must be an object/i,
+      },
+      {
+        path: '/llm/chat',
+        body: { messages: [{ role: 'user', content: 'x' }], llm: { provider: 'other' } },
+        pattern: /provider/i,
+      },
+      {
+        path: '/llm/chat',
+        body: { messages: [{ role: 'user', content: 'x' }], llm: { url: '   ' } },
+        pattern: /url/i,
+      },
+      {
+        path: '/llm/chat',
+        body: { messages: [{ role: 'user', content: 'x' }], llm: { model: '  ' } },
+        pattern: /model/i,
+      },
+      {
+        path: '/llm/chat',
+        body: { messages: [{ role: 'user', content: 'x' }], llm: { extraHeaders: '{bad' } },
+        pattern: /extraHeaders/i,
+      },
+      {
+        path: '/llm/chat',
+        body: { messages: [{ role: 'user', content: 'x' }], llm: { topP: 2 } },
+        pattern: /topP/i,
+      },
+      {
+        path: '/llm/chat',
+        body: {
+          messages: [
+            { role: 'assistant', content: 'Привет' },
+            { role: 'user', content: 'Ещё' },
+            { role: 'assistant', content: 'Последний ответ' },
+          ],
+        },
+        pattern: /last message/i,
+      },
+      {
+        path: '/llm/chat',
+        body: {
+          messages: Array.from({ length: 21 }, (_, index) => ({
+            role: index % 2 === 0 ? 'user' : 'assistant',
+            content: 'x',
+          })),
+        },
+        pattern: /at most 20/i,
+      },
+      {
+        path: '/llm/chat',
+        body: {
+          messages: [
+            { role: 'user', content: 'a'.repeat(12000) },
+            { role: 'assistant', content: 'b'.repeat(8000) },
+            { role: 'user', content: 'c' },
+          ],
+        },
+        pattern: /at most 20000/i,
+      },
+    ];
+    for (const item of cases) {
+      const response = await postJson(`${api.baseUrl}${item.path}`, item.body);
+      assert.equal(response.status, 400, `expected 400 for ${JSON.stringify(item.body).slice(0, 120)}`);
+      const payload = await response.json() as { error: string };
+      assert.match(payload.error, item.pattern);
+    }
+    assert.equal(api.state.llmChatMessages, null);
+  } finally {
+    await api.close();
+  }
+});
+
+test('voice lab LLM chat maps provider failures to 502 and timeouts to 504', async () => {
+  const api = await createLabApi();
+  try {
+    const body = {
+      messages: [{ role: 'user', content: 'Привет' }],
+      llm: { systemPrompt: '' },
+    };
+    api.state.llmChatError = 'llm exploded';
+    const failed = await postJson(`${api.baseUrl}/llm/chat`, body);
+    assert.equal(failed.status, 502);
+    assert.equal((await failed.json() as { error: string }).error, 'llm exploded');
+
+    api.state.llmChatError = 'Provider request timed out after 30000ms';
+    const timedOut = await postJson(`${api.baseUrl}/llm/chat`, body);
+    assert.equal(timedOut.status, 504);
+    assert.match((await timedOut.json() as { error: string }).error, /timed out/);
+
+    assert.deepEqual(api.state.llmChatMessages, [{ role: 'user', content: 'Привет' }]);
+  } finally {
+    await api.close();
+  }
+});
+
+test('voice lab lab overrides reuse saved api keys only for the same URL origin', async () => {
+  const api = await createLabApi();
+  try {
+    api.settings.save({
+      llm: {
+        provider: 'openai',
+        url: 'http://127.0.0.1:4321/v1',
+        model: 'gpt-4o-mini',
+        apiKey: 'origin-key',
+      },
+    });
+
+    const sameOrigin = await postJson(`${api.baseUrl}/llm/models`, {
+      url: 'http://127.0.0.1:4321/v1/extra',
+      apiKey: '',
+    });
+    assert.equal(sameOrigin.status, 200);
+    assert.equal(api.state.lastSettings?.llm.apiKey, 'origin-key');
+
+    const differentPort = await postJson(`${api.baseUrl}/llm/models`, {
+      url: 'http://127.0.0.1:4322/v1',
+      apiKey: '',
+    });
+    assert.equal(differentPort.status, 200);
+    assert.equal(api.state.lastSettings?.llm.apiKey, '');
+
+    const differentHost = await postJson(`${api.baseUrl}/llm/models`, {
+      url: 'http://other-host:4321/v1',
+      apiKey: '',
+    });
+    assert.equal(differentHost.status, 200);
+    assert.equal(api.state.lastSettings?.llm.apiKey, '');
+
+    const explicitKey = await postJson(`${api.baseUrl}/llm/models`, {
+      url: 'http://other-host:4321/v1',
+      apiKey: 'new-key',
+    });
+    assert.equal(explicitKey.status, 200);
+    assert.equal(api.state.lastSettings?.llm.apiKey, 'new-key');
+
+    const nullKey = await postJson(`${api.baseUrl}/llm/models`, {
+      url: 'http://127.0.0.1:4321/v1',
+      apiKey: null,
+    });
+    assert.equal(nullKey.status, 200);
+    assert.equal(api.state.lastSettings?.llm.apiKey, '');
+    assert.equal(api.settings.get().llm.apiKey, 'origin-key');
+  } finally {
+    await api.close();
+  }
+});
+
+test('voice lab ASR models endpoint lists local sherpa and openai models with overrides', async () => {
   const requests: Array<{ url?: string; authorization?: string }> = [];
   const modelServer = createServer((request, response) => {
     requests.push({ url: request.url, authorization: request.headers.authorization });
@@ -469,23 +822,6 @@ test('voice lab ASR models endpoint lists sherpa and openai models with override
       response.writeHead(status, { 'content-type': 'application/json' });
       response.end(JSON.stringify(payload));
     };
-    if (request.url === '/health') {
-      sendJson(200, { ok: true, asr: { availableModels: ['model-a', 'model-b'], models: ['ignored'] } });
-      return;
-    }
-    if (request.url === '/fallback/health') {
-      sendJson(200, { ok: true, asr: { models: ['legacy-model'] } });
-      return;
-    }
-    if (request.url === '/bad/health') {
-      response.writeHead(200, { 'content-type': 'application/json' });
-      response.end('not json');
-      return;
-    }
-    if (request.url === '/fail/health') {
-      sendJson(500, { error: 'boom' });
-      return;
-    }
     if (request.url === '/v1/models') {
       sendJson(200, { data: [{ id: 'whisper-1' }, { id: 'whisper-large-v3-turbo' }] });
       return;
@@ -506,21 +842,28 @@ test('voice lab ASR models endpoint lists sherpa and openai models with override
 
   const api = await createLabApi();
   try {
+    api.state.localHealth = {
+      ok: true,
+      sherpa: true,
+      piperComponent: true,
+      asrModels: [' model-a ', 'model-b', '', '  '],
+    };
     const sherpa = await postJson(`${api.baseUrl}/asr/models`, { provider: 'sherpa', url: modelBase });
     assert.equal(sherpa.status, 200);
     assert.deepEqual(await sherpa.json(), { models: ['model-a', 'model-b'] });
-    assert.equal(requests[requests.length - 1]?.url, '/health');
+    assert.deepEqual(api.state.localHealthCalls.at(-1), { kind: 'asr' });
+    assert.equal(requests.length, 0);
 
-    const fallback = await postJson(`${api.baseUrl}/asr/models`, { url: `${modelBase}/fallback` });
-    assert.equal(fallback.status, 200);
-    assert.deepEqual(await fallback.json(), { models: ['legacy-model'] });
+    api.state.localHealth = { ok: true, sherpa: true, piperComponent: true };
+    const sherpaEmpty = await postJson(`${api.baseUrl}/asr/models`, {});
+    assert.equal(sherpaEmpty.status, 200);
+    assert.deepEqual(await sherpaEmpty.json(), { models: [] });
 
-    const badJson = await postJson(`${api.baseUrl}/asr/models`, { url: `${modelBase}/bad` });
-    assert.equal(badJson.status, 502);
-    assert.ok((await badJson.json() as { error: string }).error);
-
-    const failedHealth = await postJson(`${api.baseUrl}/asr/models`, { url: `${modelBase}/fail` });
-    assert.equal(failedHealth.status, 502);
+    api.state.localHealthError = new Error('sherpa runtime down');
+    const sherpaFailed = await postJson(`${api.baseUrl}/asr/models`, {});
+    assert.equal(sherpaFailed.status, 502);
+    assert.equal((await sherpaFailed.json() as { error: string }).error, 'sherpa runtime down');
+    api.state.localHealthError = null;
 
     const invalidBody = await postJson(`${api.baseUrl}/asr/models`, [1, 2]);
     assert.equal(invalidBody.status, 400);
@@ -558,11 +901,27 @@ test('voice lab ASR models endpoint lists sherpa and openai models with override
         apiKey: 'saved-openai-key',
       },
     });
-    const sameProviderEmptyKey = await postJson(`${api.baseUrl}/asr/models`, {
+    const differentOriginEmptyKey = await postJson(`${api.baseUrl}/asr/models`, {
       url: `${modelBase}/v1`,
       apiKey: '',
     });
-    assert.equal(sameProviderEmptyKey.status, 200);
+    assert.equal(differentOriginEmptyKey.status, 200);
+    assert.equal(requests[requests.length - 1]?.authorization, undefined);
+
+    api.settings.save({
+      asr: {
+        provider: 'openai',
+        url: `${modelBase}/saved-openai`,
+        model: 'whisper-1',
+        language: 'ru',
+        apiKey: 'saved-openai-key',
+      },
+    });
+    const sameOriginEmptyKey = await postJson(`${api.baseUrl}/asr/models`, {
+      url: `${modelBase}/v1`,
+      apiKey: '',
+    });
+    assert.equal(sameOriginEmptyKey.status, 200);
     assert.equal(requests[requests.length - 1]?.authorization, 'Bearer saved-openai-key');
 
     const sameProviderNullKey = await postJson(`${api.baseUrl}/asr/models`, {
@@ -587,34 +946,175 @@ test('voice lab ASR models endpoint lists sherpa and openai models with override
   }
 });
 
-test('voice lab ASR applies dictionary overrides through the provider', async () => {
-  const server = createServer((request, response) => {
-    request.resume();
-    if (request.url === '/transcribe') {
-      response.writeHead(200, { 'content-type': 'application/json' });
-      response.end(JSON.stringify({ text: 'Turn on VSP now.' }));
+test('voice lab TTS models endpoint lists openai models with overrides and api key rules', async () => {
+  const requests: Array<{ url?: string; authorization?: string }> = [];
+  const modelServer = createServer((request, response) => {
+    requests.push({ url: request.url, authorization: request.headers.authorization });
+    const sendJson = (status: number, payload: unknown) => {
+      response.writeHead(status, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(payload));
+    };
+    if (request.url === '/v1/models') {
+      sendJson(200, { data: [{ id: ' tts-1 ' }, { id: 'tts-1-hd' }, { id: 'whisper-1' }] });
+      return;
+    }
+    if (request.url === '/nope/models') {
+      sendJson(404, { error: 'not found' });
       return;
     }
     response.writeHead(404).end();
   });
   await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
+    modelServer.once('error', reject);
+    modelServer.listen(0, '127.0.0.1', resolve);
   });
-  const address = server.address();
-  if (!address || typeof address === 'string') throw new Error('Sidecar failed to bind');
+  const modelAddress = modelServer.address();
+  if (!modelAddress || typeof modelAddress === 'string') throw new Error('Model server failed to bind');
+  const modelBase = `http://127.0.0.1:${modelAddress.port}`;
+
+  const api = await createLabApi();
+  try {
+    const openaiWithKey = await postJson(`${api.baseUrl}/tts/models`, {
+      provider: 'openai',
+      url: `${modelBase}/v1`,
+      apiKey: 'form-key',
+    });
+    assert.equal(openaiWithKey.status, 200);
+    assert.deepEqual(await openaiWithKey.json(), {
+      models: ['tts-1', 'tts-1-hd', 'whisper-1'],
+    });
+    assert.equal(requests[requests.length - 1]?.url, '/v1/models');
+    assert.equal(requests[requests.length - 1]?.authorization, 'Bearer form-key');
+    assert.equal(api.settings.get().tts.provider, 'sherpa');
+    assert.equal(api.settings.get().tts.apiKey, 'saved-tts-key');
+
+    // Provider changed without an apiKey: the saved sherpa key must not leak to openai.
+    const openaiNoKey = await postJson(`${api.baseUrl}/tts/models`, {
+      provider: 'openai',
+      url: `${modelBase}/v1`,
+    });
+    assert.equal(openaiNoKey.status, 200);
+    assert.equal(requests[requests.length - 1]?.authorization, undefined);
+
+    api.settings.save({
+      tts: {
+        provider: 'openai',
+        url: `${modelBase}/saved-openai`,
+        model: 'tts-1',
+        voice: 'alloy',
+        apiKey: 'saved-openai-key',
+      },
+    });
+    const sameOriginEmptyKey = await postJson(`${api.baseUrl}/tts/models`, {
+      url: `${modelBase}/v1`,
+      apiKey: '',
+    });
+    assert.equal(sameOriginEmptyKey.status, 200);
+    assert.equal(requests[requests.length - 1]?.authorization, 'Bearer saved-openai-key');
+
+    const differentOriginEmptyKey = await postJson(`${api.baseUrl}/tts/models`, {
+      url: `${modelBase}/v1`,
+      apiKey: '',
+    });
+    assert.equal(differentOriginEmptyKey.status, 200);
+    assert.equal(requests[requests.length - 1]?.authorization, 'Bearer saved-openai-key');
+
+    api.settings.save({
+      tts: {
+        provider: 'openai',
+        url: 'http://saved-openai',
+        model: 'tts-1',
+        voice: 'alloy',
+        apiKey: 'saved-openai-key',
+      },
+    });
+    const otherOriginEmptyKey = await postJson(`${api.baseUrl}/tts/models`, {
+      url: `${modelBase}/v1`,
+      apiKey: '',
+    });
+    assert.equal(otherOriginEmptyKey.status, 200);
+    assert.equal(requests[requests.length - 1]?.authorization, undefined);
+
+    api.settings.save({
+      tts: {
+        provider: 'openai',
+        url: `${modelBase}/saved-openai`,
+        model: 'tts-1',
+        voice: 'alloy',
+        apiKey: 'saved-openai-key',
+      },
+    });
+    const sameProviderNullKey = await postJson(`${api.baseUrl}/tts/models`, {
+      url: `${modelBase}/v1`,
+      apiKey: null,
+    });
+    assert.equal(sameProviderNullKey.status, 200);
+    assert.equal(requests[requests.length - 1]?.authorization, undefined);
+
+    const sherpa = await postJson(`${api.baseUrl}/tts/models`, { provider: 'sherpa' });
+    assert.equal(sherpa.status, 400);
+    const gigaedge = await postJson(`${api.baseUrl}/tts/models`, { provider: 'gigaedge' });
+    assert.equal(gigaedge.status, 400);
+
+    const invalidBody = await postJson(`${api.baseUrl}/tts/models`, [1, 2]);
+    assert.equal(invalidBody.status, 400);
+    const badProvider = await postJson(`${api.baseUrl}/tts/models`, { provider: 'other' });
+    assert.equal(badProvider.status, 400);
+    const emptyUrl = await postJson(`${api.baseUrl}/tts/models`, { provider: 'openai', url: '   ' });
+    assert.equal(emptyUrl.status, 400);
+
+    api.settings.save({
+      tts: {
+        provider: 'openai',
+        url: `${modelBase}/nope`,
+        model: 'tts-1',
+        voice: 'alloy',
+        apiKey: '',
+      },
+    });
+    const openaiError = await postJson(`${api.baseUrl}/tts/models`, {
+      provider: 'openai',
+      url: `${modelBase}/nope`,
+      apiKey: null,
+    });
+    assert.equal(openaiError.status, 502);
+  } finally {
+    await api.close();
+    await new Promise<void>(resolve => {
+      modelServer.closeAllConnections?.();
+      modelServer.close(() => resolve());
+    });
+  }
+});
+
+test('voice lab ASR applies dictionary overrides through the local runtime provider', async () => {
+  const transcribeCalls: Array<{ sampleRate: number; language: string; model: string; pcm: Buffer }> = [];
+  const localVoice: ILocalVoiceRuntime = {
+    transcribe: async (pcm, sampleRate, language, model) => {
+      transcribeCalls.push({ pcm: Buffer.from(pcm), sampleRate, language, model });
+      return 'Turn on VSP now.';
+    },
+    synthesize: async () => ({ pcm: Buffer.alloc(0), sampleRate: 22_050 }),
+    health: async () => ({ ok: true, sherpa: true, piperComponent: true }),
+    shutdown: async () => undefined,
+  };
   const settings = createVoiceSettings();
   settings.save({
     asr: {
       provider: 'sherpa',
-      url: `http://127.0.0.1:${address.port}`,
+      url: 'http://127.0.0.1:8765',
       model: 'test-model',
       language: 'ru',
     },
   });
+  assert.equal(settings.get().asr.url, '');
   const app = express();
   app.use(createJsonBodyParser());
-  app.use('/api/v1/voice/lab', createVoiceLabRouter({ settings }));
+  app.use('/api/v1/voice/lab', createVoiceLabRouter({
+    settings,
+    providers: current => createVoiceProviders(current, { localVoice }),
+    localVoice,
+  }));
   const labServer = createServer(app);
   await new Promise<void>((resolve, reject) => {
     labServer.once('error', reject);
@@ -630,11 +1130,78 @@ test('voice lab ASR applies dictionary overrides through the provider', async ()
     });
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { text: 'Turn on Vuesp now.' });
+    assert.equal(transcribeCalls.length, 1);
+    assert.equal(transcribeCalls[0]?.model, 'test-model');
+    assert.equal(transcribeCalls[0]?.language, 'ru');
+    assert.equal(transcribeCalls[0]?.sampleRate, 16_000);
+    assert.deepEqual([...transcribeCalls[0]!.pcm], [1, 0, 2, 0]);
   } finally {
     await new Promise<void>(resolve => {
       labServer.closeAllConnections?.();
       labServer.close(() => resolve());
     });
+  }
+});
+
+test('voice lab router created with localVoice uses it for local sherpa TTS and ASR without explicit providers', async () => {
+  const synthesizeCalls: Array<{ text: string; model: string; voice: string; speed: number }> = [];
+  const transcribeCalls: Array<{ sampleRate: number; language: string; model: string; pcm: Buffer }> = [];
+  const pcm = Buffer.from([1, 0, 2, 0]);
+  const localVoice: ILocalVoiceRuntime = {
+    transcribe: async (inputPcm, sampleRate, language, model) => {
+      transcribeCalls.push({ pcm: Buffer.from(inputPcm), sampleRate, language, model });
+      return 'локальный текст';
+    },
+    synthesize: async (text, model, voice, speed) => {
+      synthesizeCalls.push({ text, model, voice, speed });
+      return { pcm: Buffer.from([2, 0, 4, 0]), sampleRate: 22_050 };
+    },
+    health: async () => ({ ok: true, sherpa: true, piperComponent: true }),
+    shutdown: async () => undefined,
+  };
+  const settings = createVoiceSettings();
+  settings.save({
+    tts: { provider: 'sherpa', model: 'local-tts-model', voice: 'local-voice' },
+    asr: { provider: 'sherpa', model: 'local-asr-model', language: 'ru' },
+  });
+  const app = express();
+  app.use(express.json());
+  app.use('/api/v1/voice/lab', createVoiceLabRouter({ settings, localVoice }));
+  const server = createServer(app);
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Lab server failed to bind');
+  const baseUrl = `http://127.0.0.1:${address.port}/api/v1/voice/lab`;
+  try {
+    const tts = await postJson(`${baseUrl}/tts`, { text: 'Привет' });
+    assert.equal(tts.status, 200);
+    assert.equal(tts.headers.get('content-type'), 'audio/wav');
+    assert.equal(tts.headers.get('x-sample-rate'), '22050');
+    const wav = Buffer.from(await tts.arrayBuffer());
+    assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
+    assert.deepEqual([...wav.subarray(44)], [2, 0, 4, 0]);
+    assert.deepEqual(synthesizeCalls, [{
+      text: 'Привет',
+      model: 'local-tts-model',
+      voice: 'local-voice',
+      speed: 1,
+    }]);
+
+    const asr = await postJson(`${baseUrl}/asr`, {
+      pcmBase64: pcm.toString('base64'),
+      sampleRate: 16_000,
+    });
+    assert.equal(asr.status, 200);
+    assert.deepEqual(await asr.json(), { text: 'локальный текст' });
+    assert.equal(transcribeCalls.length, 1);
+    assert.equal(transcribeCalls[0]?.model, 'local-asr-model');
+    assert.equal(transcribeCalls[0]?.language, 'ru');
+    assert.equal(transcribeCalls[0]?.sampleRate, 16_000);
+    assert.deepEqual([...transcribeCalls[0]!.pcm], [...pcm]);
+  } finally {
     await new Promise<void>(resolve => {
       server.closeAllConnections?.();
       server.close(() => resolve());

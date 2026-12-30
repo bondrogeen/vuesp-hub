@@ -93,6 +93,59 @@ export const createSystemRouter = (
     }
   });
 
+  router.post('/backups/:name/restore', async (request, response, next) => {
+    if (!backup) {
+      response.status(503).json({ error: 'Backup is not configured' });
+      return;
+    }
+    const name = request.params.name;
+    if (
+      typeof name !== 'string'
+      || path.basename(name) !== name
+      || !/^[A-Za-z0-9][A-Za-z0-9._-]*\.tgz(\.enc)?$/.test(name)
+    ) {
+      response.status(400).json({ error: 'Invalid backup name' });
+      return;
+    }
+    const auth = (request as TAuthedRequest).auth;
+    try {
+      const directory = path.join(backup.dataDirectory, 'backups');
+      const entries: string[] = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return [] as string[];
+        throw error;
+      });
+      if (!entries.includes(name)) {
+        response.status(404).json({ error: 'Backup not found' });
+        return;
+      }
+      const manifest = await backup.restore(path.join(directory, name));
+      void audit?.record({
+        actor: auth?.username ?? 'unknown',
+        ...(auth?.role ? { role: auth.role } : {}),
+        action: 'system.restore',
+        target: name,
+        result: 'ok',
+        details: { appVersion: manifest.appVersion, files: Object.keys(manifest.files).length },
+      }).catch(() => undefined);
+      response.json({ ok: true, manifest, restartRequired: true });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      void audit?.record({
+        actor: auth?.username ?? 'unknown',
+        ...(auth?.role ? { role: auth.role } : {}),
+        action: 'system.restore',
+        target: name,
+        result: 'failed',
+        details: { error: message },
+      }).catch(() => undefined);
+      if (/passphrase|encrypted/i.test(message)) {
+        response.status(400).json({ error: message });
+        return;
+      }
+      next(error);
+    }
+  });
+
   router.get('/logs', (request, response) => {
     const level = typeof request.query.level === 'string' ? request.query.level : undefined;
     const search = typeof request.query.search === 'string' ? request.query.search : undefined;

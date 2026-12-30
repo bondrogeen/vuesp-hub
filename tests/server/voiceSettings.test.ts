@@ -6,12 +6,18 @@ import { test } from 'node:test';
 import {
   DEFAULT_VOICE_SETTINGS,
   VOICE_PROVIDER_CATALOG,
+  VOICE_SETTINGS_SCHEMA_VERSION,
+  maskApiKey,
   normalizeVoiceSettings,
   toPublicVoiceSettings,
   type IVoiceSettings,
 } from '@root/shared/voiceSettings.ts';
 import type { IProviderHealth, IVoiceProviders, TVoiceProvidersFactory } from '@server/modules/voice/providers.ts';
-import { createVoiceSettings, type IVoiceSettingsBackend } from '@server/modules/voice/settings.ts';
+import {
+  VOICE_SETTINGS_KEY,
+  createVoiceSettings,
+  type IVoiceSettingsBackend,
+} from '@server/modules/voice/settings.ts';
 import { createVoiceSettingsRouter, testHealth } from '@server/modules/voice/settingsRoutes.ts';
 
 test('normalizeVoiceSettings merges defaults and clamps numeric ranges', () => {
@@ -126,6 +132,164 @@ test('normalizeVoiceSettings merges defaults and clamps numeric ranges', () => {
   assert.equal(truncatedDictionary.asr.replacements.length, 20_000);
 });
 
+test('normalizeVoiceSettings clears URLs for local providers and keeps OpenAI URLs', () => {
+  assert.equal(DEFAULT_VOICE_SETTINGS.asr.url, '');
+  assert.equal(DEFAULT_VOICE_SETTINGS.tts.url, '');
+
+  const local = normalizeVoiceSettings({
+    asr: { provider: 'sherpa', url: 'http://127.0.0.1:8765' },
+    tts: { provider: 'sherpa', url: 'http://127.0.0.1:8765' },
+  });
+  assert.equal(local.asr.url, '');
+  assert.equal(local.tts.url, '');
+
+  const giga = normalizeVoiceSettings({
+    tts: { provider: 'gigaedge', url: 'http://127.0.0.1:8765', model: 'gigaedge-ru', voice: 'ru-giga-f01' },
+  });
+  assert.equal(giga.tts.url, '');
+  assert.equal(giga.tts.model, 'gigaedge-ru');
+
+  const openai = normalizeVoiceSettings({
+    asr: { provider: 'openai', url: 'https://api.openai.com/v1' },
+    tts: { provider: 'openai', url: 'https://api.openai.com/v1' },
+  });
+  assert.equal(openai.asr.url, 'https://api.openai.com/v1');
+  assert.equal(openai.tts.url, 'https://api.openai.com/v1');
+
+  const switchedAsr = normalizeVoiceSettings({ asr: { provider: 'sherpa' } }, openai);
+  assert.equal(switchedAsr.asr.url, '');
+  const switchedTts = normalizeVoiceSettings({ tts: { provider: 'gigaedge' } }, openai);
+  assert.equal(switchedTts.tts.url, '');
+});
+
+test('voice settings persist schema version 2 and reset legacy or mismatched payloads', () => {
+  const values = new Map<string, unknown>();
+  const backend: IVoiceSettingsBackend = {
+    get<T>(key: string, defaultValue?: T): T | undefined {
+      return values.has(key) ? values.get(key) as T : defaultValue;
+    },
+    set(key, value) {
+      values.set(key, value);
+    },
+  };
+  const settings = createVoiceSettings({ store: backend });
+  const defaults = normalizeVoiceSettings(DEFAULT_VOICE_SETTINGS);
+
+  settings.save({
+    asr: { provider: 'sherpa', url: 'http://127.0.0.1:8765', model: 'asr-model' },
+    tts: { provider: 'openai', url: 'https://api.openai.com/v1', model: 'tts-1', voice: 'alloy' },
+  });
+  const persisted = values.get(VOICE_SETTINGS_KEY) as { schemaVersion?: unknown; settings?: IVoiceSettings };
+  assert.equal(persisted.schemaVersion, VOICE_SETTINGS_SCHEMA_VERSION);
+  assert.equal(VOICE_SETTINGS_SCHEMA_VERSION, 2);
+  assert.deepEqual(persisted.settings, settings.get());
+  assert.equal(persisted.settings?.asr.url, '');
+  assert.equal(persisted.settings?.tts.url, 'https://api.openai.com/v1');
+
+  // Legacy format without a schemaVersion wrapper must be discarded.
+  values.set(VOICE_SETTINGS_KEY, {
+    asr: { provider: 'sherpa', model: 'legacy-model' },
+    tts: { provider: 'openai', url: 'https://api.openai.com/v1', model: 'legacy-tts', voice: 'alloy' },
+  });
+  assert.deepEqual(settings.get(), defaults);
+
+  // Old schema version must be discarded without conversion.
+  values.set(VOICE_SETTINGS_KEY, {
+    schemaVersion: 1,
+    settings: {
+      asr: { provider: 'sherpa', model: 'v1-model' },
+      tts: { provider: 'openai', url: 'https://api.openai.com/v1', model: 'v1-tts', voice: 'alloy' },
+    },
+  });
+  assert.deepEqual(settings.get(), defaults);
+
+  // Current schema version is restored and normalized.
+  values.set(VOICE_SETTINGS_KEY, {
+    schemaVersion: 2,
+    settings: {
+      asr: { provider: 'sherpa', url: 'http://127.0.0.1:8765', model: 'custom-asr' },
+      tts: { provider: 'gigaedge', url: 'http://127.0.0.1:8765', voice: 'ru-giga-m01' },
+    },
+  });
+  const restored = settings.get();
+  assert.equal(restored.asr.model, 'custom-asr');
+  assert.equal(restored.asr.url, '');
+  assert.equal(restored.tts.provider, 'gigaedge');
+  assert.equal(restored.tts.voice, 'ru-giga-m01');
+  assert.equal(restored.tts.url, '');
+
+  // Broken v2 payloads reset to defaults.
+  values.set(VOICE_SETTINGS_KEY, { schemaVersion: 2, settings: 'broken' });
+  assert.deepEqual(settings.get(), defaults);
+  values.set(VOICE_SETTINGS_KEY, { schemaVersion: 2 });
+  assert.deepEqual(settings.get(), defaults);
+  values.set(VOICE_SETTINGS_KEY, 'broken');
+  assert.deepEqual(settings.get(), defaults);
+});
+
+test('api keys are kept only while provider and URL origin are unchanged', () => {
+  const base = normalizeVoiceSettings({
+    asr: { provider: 'openai', url: 'https://api.openai.com/v1', model: 'm1', apiKey: 'asr-key' },
+    tts: { provider: 'openai', url: 'https://api.openai.com/v1', model: 'tts-1', voice: 'alloy', apiKey: 'tts-key' },
+    llm: { provider: 'openai', url: 'https://api.openai.com/v1', model: 'gpt', apiKey: 'llm-key' },
+  });
+
+  const sameOrigin = normalizeVoiceSettings({
+    asr: { url: 'https://api.openai.com/v1/extra', apiKey: '' },
+    tts: { url: 'https://api.openai.com/v1/extra' },
+    llm: { url: 'https://api.openai.com/v1/extra', apiKey: '' },
+  }, base);
+  assert.equal(sameOrigin.asr.apiKey, 'asr-key');
+  assert.equal(sameOrigin.tts.apiKey, 'tts-key');
+  assert.equal(sameOrigin.llm.apiKey, 'llm-key');
+
+  for (const url of [
+    'https://api.openai.com:8443/v1',
+    'https://api.openai.example/v1',
+    'http://api.openai.com/v1',
+  ]) {
+    const changed = normalizeVoiceSettings({
+      asr: { url },
+      tts: { url },
+      llm: { url },
+    }, base);
+    assert.equal(changed.asr.apiKey, '', url);
+    assert.equal(changed.tts.apiKey, '', url);
+    assert.equal(changed.llm.apiKey, '', url);
+  }
+
+  const explicit = normalizeVoiceSettings({
+    asr: { url: 'https://other.example/v1', apiKey: 'new-asr' },
+    tts: { url: 'https://other.example/v1', apiKey: 'new-tts' },
+    llm: { url: 'https://other.example/v1', apiKey: 'new-llm' },
+  }, base);
+  assert.equal(explicit.asr.apiKey, 'new-asr');
+  assert.equal(explicit.tts.apiKey, 'new-tts');
+  assert.equal(explicit.llm.apiKey, 'new-llm');
+
+  const cleared = normalizeVoiceSettings({
+    asr: { apiKey: null },
+    tts: { apiKey: null },
+    llm: { apiKey: null },
+  }, base);
+  assert.equal(cleared.asr.apiKey, '');
+  assert.equal(cleared.tts.apiKey, '');
+  assert.equal(cleared.llm.apiKey, '');
+});
+
+test('maskApiKey trims, keeps short keys and masks the rest with stars', () => {
+  assert.equal(maskApiKey(''), '');
+  assert.equal(maskApiKey('   '), '');
+  assert.equal(maskApiKey('\t\n '), '');
+  assert.equal(maskApiKey('abc'), 'abc');
+  assert.equal(maskApiKey('12345'), '12345');
+  assert.equal(maskApiKey('  abc  '), 'abc');
+  assert.equal(maskApiKey('  sk-1234567890  '), `${'sk-12'}${'*'.repeat(8)}`);
+  assert.equal(maskApiKey('sk-1234567890'), 'sk-12********');
+  assert.equal(maskApiKey('sk-1234567890').length, 13);
+  assert.equal(maskApiKey('secret-key'), 'secre*****');
+});
+
 test('toPublicVoiceSettings masks api keys and exposes hasApiKey flags', () => {
   const internal: IVoiceSettings = normalizeVoiceSettings({
     asr: { apiKey: 'asr-secret', customWords: 'Vuesp', replacements: 'usp = Vuesp' },
@@ -135,12 +299,103 @@ test('toPublicVoiceSettings masks api keys and exposes hasApiKey flags', () => {
   const publicSettings = toPublicVoiceSettings(internal);
   assert.equal(publicSettings.asr.apiKey, '');
   assert.equal(publicSettings.asr.hasApiKey, true);
+  assert.equal(publicSettings.asr.apiKeyPreview, 'asr-s*****');
   assert.equal(publicSettings.asr.customWords, 'Vuesp');
   assert.equal(publicSettings.asr.replacements, 'usp = Vuesp');
   assert.equal(publicSettings.tts.apiKey, '');
   assert.equal(publicSettings.tts.hasApiKey, false);
+  assert.equal(publicSettings.tts.apiKeyPreview, '');
   assert.equal(publicSettings.llm.apiKey, '');
   assert.equal(publicSettings.llm.hasApiKey, true);
+  assert.equal(publicSettings.llm.apiKeyPreview, 'llm-s*****');
+});
+
+test('toPublicVoiceSettings returns apiKeyPreview for all sections without leaking full keys', () => {
+  const keys = {
+    asr: 'sk-asr-1234567890',
+    tts: 'sk-tts-1234567890',
+    llm: 'sk-llm-1234567890',
+  };
+  const internal = normalizeVoiceSettings({
+    asr: { provider: 'openai', url: 'https://api.openai.com/v1', apiKey: keys.asr },
+    tts: { provider: 'openai', url: 'https://api.openai.com/v1', apiKey: keys.tts },
+    llm: { provider: 'openai', url: 'https://api.openai.com/v1', apiKey: keys.llm },
+  });
+  const publicSettings = toPublicVoiceSettings(internal);
+  assert.equal(publicSettings.asr.apiKeyPreview, maskApiKey(keys.asr));
+  assert.equal(publicSettings.tts.apiKeyPreview, maskApiKey(keys.tts));
+  assert.equal(publicSettings.llm.apiKeyPreview, maskApiKey(keys.llm));
+  assert.equal(publicSettings.asr.hasApiKey, true);
+  assert.equal(publicSettings.tts.hasApiKey, true);
+  assert.equal(publicSettings.llm.hasApiKey, true);
+  assert.equal(publicSettings.asr.apiKey, '');
+  assert.equal(publicSettings.tts.apiKey, '');
+  assert.equal(publicSettings.llm.apiKey, '');
+
+  const serialized = JSON.stringify(publicSettings);
+  for (const key of Object.values(keys)) {
+    assert.equal(serialized.includes(key), false, `public settings must not contain ${key}`);
+  }
+});
+
+test('saving public-like input ignores apiKeyPreview and keeps or replaces the key', () => {
+  const stored: unknown[] = [];
+  const backend: IVoiceSettingsBackend = {
+    get<T>(_key: string, defaultValue?: T): T | undefined {
+      const value = stored[stored.length - 1];
+      return value === undefined ? defaultValue : value as T;
+    },
+    set: (_key, value) => {
+      stored.push(value);
+    },
+  };
+  const settings = createVoiceSettings({ store: backend });
+
+  settings.save({
+    asr: { provider: 'openai', url: 'https://api.openai.com/v1', apiKey: 'sk-asr-1234567890' },
+    tts: { provider: 'openai', url: 'https://api.openai.com/v1', apiKey: 'sk-tts-1234567890' },
+    llm: { provider: 'openai', url: 'https://api.openai.com/v1', apiKey: 'sk-llm-1234567890' },
+  });
+  assert.equal(settings.get().asr.apiKey, 'sk-asr-1234567890');
+  assert.equal(settings.get().tts.apiKey, 'sk-tts-1234567890');
+  assert.equal(settings.get().llm.apiKey, 'sk-llm-1234567890');
+
+  // Submitting the public GET payload back must not overwrite keys with previews.
+  const publicSettings = settings.getPublic();
+  settings.save({
+    asr: { ...publicSettings.asr, apiKeyPreview: 'fake-preview' },
+    tts: { ...publicSettings.tts, apiKeyPreview: 'fake-preview' },
+    llm: { ...publicSettings.llm, apiKeyPreview: 'fake-preview' },
+    vad: publicSettings.vad,
+    historyTurns: publicSettings.historyTurns,
+  });
+  assert.equal(settings.get().asr.apiKey, 'sk-asr-1234567890');
+  assert.equal(settings.get().tts.apiKey, 'sk-tts-1234567890');
+  assert.equal(settings.get().llm.apiKey, 'sk-llm-1234567890');
+  const persistedAfterPublicSave = stored[stored.length - 1] as Record<string, unknown>;
+  assert.equal(JSON.stringify(persistedAfterPublicSave).includes('apiKeyPreview'), false);
+
+  settings.save({
+    asr: { apiKeyPreview: 'sk-12*******' },
+    tts: { apiKeyPreview: '' },
+    llm: { apiKeyPreview: 'sk-llm*******' },
+  });
+  assert.equal(settings.get().asr.apiKey, 'sk-asr-1234567890');
+  assert.equal(settings.get().tts.apiKey, 'sk-tts-1234567890');
+  assert.equal(settings.get().llm.apiKey, 'sk-llm-1234567890');
+  assert.equal(JSON.stringify(stored[stored.length - 1]).includes('apiKeyPreview'), false);
+
+  settings.save({
+    asr: { apiKey: 'sk-asr-new-999', apiKeyPreview: 'ignored' },
+    tts: { apiKey: null, apiKeyPreview: 'ignored' },
+    llm: { apiKey: '', apiKeyPreview: 'ignored' },
+  });
+  assert.equal(settings.get().asr.apiKey, 'sk-asr-new-999');
+  assert.equal(settings.get().tts.apiKey, '');
+  assert.equal(settings.get().llm.apiKey, 'sk-llm-1234567890');
+  assert.equal(JSON.stringify(stored[stored.length - 1]).includes('apiKeyPreview'), false);
+  assert.equal(settings.getPublic().asr.apiKeyPreview, `${'sk-as'}${'*'.repeat(9)}`);
+  assert.equal(settings.getPublic().llm.apiKeyPreview, maskApiKey('sk-llm-1234567890'));
 });
 
 test('voice settings save keeps, replaces and clears api keys according to provider changes', () => {
@@ -255,7 +510,7 @@ test('voice settings router serves catalog, saves settings and validates input',
     assert.equal(direct.status, 200);
     const directBody = await direct.json() as { settings: IVoiceSettings };
     assert.equal(directBody.settings.tts.output, 'none');
-    assert.equal(directBody.settings.asr.url, 'http://127.0.0.1:9999');
+    assert.equal(directBody.settings.asr.url, '');
     assert.equal(directBody.settings.asr.apiKey, '');
     assert.equal(directBody.settings.asr.hasApiKey, true);
     assert.equal(directBody.settings.vad.silenceMs, 500);
@@ -378,6 +633,7 @@ test('voice settings router serves catalog, saves settings and validates input',
     assert.equal(gigaBody.settings.tts.model, 'gigaedge-ru');
     assert.equal(gigaBody.settings.tts.voice, 'ru-giga-f01');
     assert.equal(gigaBody.settings.tts.sampleRate, 24000);
+    assert.equal(gigaBody.settings.tts.url, '');
 
     const ollamaSettings = await fetch(api.url, {
       method: 'PUT',
@@ -563,7 +819,7 @@ test('voice settings test endpoint merges form overrides with saved settings', a
     assert.equal(overridden.status, 200);
     assert.equal(readSeen().llm.url, 'http://form-llm');
     assert.equal(readSeen().llm.model, 'form-llm-model');
-    assert.equal(readSeen().llm.apiKey, 'llm-key');
+    assert.equal(readSeen().llm.apiKey, '');
     assert.equal(readSeen().asr.provider, 'openai');
     assert.equal(readSeen().asr.url, 'http://form-asr');
     assert.equal(readSeen().asr.apiKey, '');
@@ -572,8 +828,20 @@ test('voice settings test endpoint merges form overrides with saved settings', a
     assert.equal(readSeen().tts.model, 'form-tts-model');
     assert.equal(readSeen().tts.apiKey, 'new-tts-key');
     assert.equal(settings.get().llm.url, 'http://saved-llm');
+    assert.equal(settings.get().llm.apiKey, 'llm-key');
     assert.equal(settings.get().asr.provider, 'sherpa');
     assert.equal(settings.get().tts.apiKey, 'tts-key');
+
+    const sameOrigin = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        llm: { url: 'http://saved-llm/v1/extra', apiKey: '' },
+      }),
+    });
+    assert.equal(sameOrigin.status, 200);
+    assert.equal(readSeen().llm.url, 'http://saved-llm/v1/extra');
+    assert.equal(readSeen().llm.apiKey, 'llm-key');
 
     const empty = await fetch(url, {
       method: 'POST',

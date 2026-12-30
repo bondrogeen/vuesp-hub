@@ -1,7 +1,7 @@
 <template>
-  <VCard padding="lg">
-    <div class="space-y-5">
-      <header class="flex flex-wrap items-start justify-between gap-3">
+  <VCard :variant="embedded ? 'ghost' : 'glass'" :padding="embedded ? 'none' : 'lg'">
+    <div class="space-y-2">
+      <header v-if="!embedded" class="flex flex-wrap items-start justify-between gap-3">
         <div class="flex min-w-0 items-start gap-3">
           <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-cyan-main/10 text-cyan-main">
             <VIcon :name="form.icon || 'bulb'" class="size-5" />
@@ -35,30 +35,36 @@
         </div>
       </header>
 
-      <section class="space-y-3">
+      <section class="space-y-2">
         <h3 class="text-xs font-semibold uppercase tracking-wide text-gray-dark-25 dark:text-gray-main">{{ t('logical.basic') }}</h3>
 
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
           <VTextField
             :model-value="form.name"
+            size="sm"
             :label="t('logical.fields.name')"
             :placeholder="t('logical.fields.namePlaceholder')"
+            hide-message
             @update:model-value="onNameInput"
           />
           <VTextField
             :model-value="form.logicalId"
+            size="sm"
             :label="t('logical.fields.logicalId')"
-            :message="isCreate ? t('logical.fields.logicalIdHint') : ''"
             :disabled="!isCreate"
+            hide-message
             @update:model-value="onLogicalIdInput"
           />
           <VTextField
             v-model="form.area"
+            size="sm"
             :label="t('logical.fields.area')"
             :placeholder="t('logical.fields.areaPlaceholder')"
+            hide-message
           />
           <VSelect
             :model-value="form.icon"
+            size="sm"
             :items="iconOptions"
             :label="t('logical.fields.icon')"
             hide-message
@@ -73,64 +79,47 @@
           </VSelect>
           <VTextField
             v-model="form.aliasesText"
-            class="sm:col-span-2"
+            size="sm"
+            class="sm:col-span-2 lg:col-span-4"
             :label="t('logical.fields.aliases')"
-            :message="t('logical.fields.aliasesHint')"
+            hide-message
             :placeholder="t('logical.fields.aliasesPlaceholder')"
           />
         </div>
 
-        <div class="space-y-2">
-          <VSwitch
-            v-model="form.exposeHa"
-            :label="t('logical.exposeHa')"
-            :description="t('logical.exposeHaHint')"
-          />
-          <VSwitch
-            :model-value="Boolean(device?.expose.yandex)"
-            disabled
-            :label="t('logical.exposeYandex')"
-            :description="t('logical.exposeYandexLater')"
-          />
-        </div>
+        <VSwitch v-model="form.exposeHa" size="sm" :label="t('logical.exposeHa')" />
       </section>
 
-      <section class="space-y-3">
+      <section class="space-y-2">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h3 class="text-xs font-semibold uppercase tracking-wide text-gray-dark-25 dark:text-gray-main">{{ t('logical.capabilities') }}</h3>
         </div>
 
-        <div class="space-y-2">
-          <p class="text-xs text-gray-dark-25 dark:text-gray-main">{{ t('logical.templates.title') }}</p>
-          <div class="flex flex-wrap gap-2">
-            <VButton size="sm" variant="outline" color="gray" :disabled="isSaving" @click="onAddTemplate('switch')">
-              <VIcon name="bolt" class="mr-1 size-4" />
-              {{ t('logical.templates.switch') }}
-            </VButton>
-            <VButton size="sm" variant="outline" color="gray" :disabled="isSaving" @click="onAddTemplate('sensor')">
-              <VIcon name="therm" class="mr-1 size-4" />
-              {{ t('logical.templates.sensor') }}
-            </VButton>
-            <VButton size="sm" variant="outline" color="gray" :disabled="isSaving" @click="onAddTemplate('mode')">
-              <VIcon name="script" class="mr-1 size-4" />
-              {{ t('logical.templates.mode') }}
-            </VButton>
-          </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <VButton size="sm" variant="outline" color="gray" :disabled="isSaving" @click="onAddTemplate('switch')">
+            <VIcon name="bolt" class="mr-1 size-4" />
+            {{ t('logical.templates.switch') }}
+          </VButton>
+          <VButton size="sm" variant="outline" color="gray" :disabled="isSaving" @click="onAddTemplate('sensor')">
+            <VIcon name="therm" class="mr-1 size-4" />
+            {{ t('logical.templates.sensor') }}
+          </VButton>
+          <VButton size="sm" variant="outline" color="gray" :disabled="isSaving" @click="onAddTemplate('mode')">
+            <VIcon name="script" class="mr-1 size-4" />
+            {{ t('logical.templates.mode') }}
+          </VButton>
         </div>
 
         <p v-if="!draftCapabilities.length" class="text-xs text-gray-dark-25 dark:text-gray-main">{{ t('logical.capabilitiesEmpty') }}</p>
 
-        <div v-else class="space-y-3">
+        <div v-else class="space-y-2">
           <VCard v-for="(capability, index) in draftCapabilities" :key="capability.draftId" variant="outline" padding="none">
-            <div class="space-y-3 p-4">
+            <div class="space-y-2 p-3">
               <div class="flex flex-wrap items-start justify-between gap-2">
                 <div class="min-w-0">
                   <p class="truncate text-sm font-medium text-gray-dark-40 dark:text-white">
                     {{ capability.name.trim() || capability.key.trim() || t('logical.newCapability') }}
                     <span v-if="capability.key.trim()" class="ml-1 font-mono text-xs text-gray-main">{{ capability.key.trim() }}</span>
-                  </p>
-                  <p v-if="device && !capability.isNew" class="mt-1 text-xs text-gray-dark-25 dark:text-gray-main">
-                    {{ t('logical.capabilityState') }}: {{ capabilityStateValue(capability) }} · {{ capabilityStatus(capability) }}
                   </p>
                 </div>
                 <VButton
@@ -147,9 +136,10 @@
                 </VButton>
               </div>
 
-              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
                 <VTextField
                   :model-value="capability.key"
+                  size="sm"
                   :label="t('logical.capabilityFields.key')"
                   :disabled="!capability.isNew || isSaving"
                   hide-message
@@ -157,12 +147,14 @@
                 />
                 <VTextField
                   :model-value="capability.name"
+                  size="sm"
                   :label="t('logical.capabilityFields.name')"
                   hide-message
                   @update:model-value="onCapabilityNameInput(index, $event)"
                 />
                 <VSelect
                   :model-value="capabilityTypeLabel(capability.type)"
+                  size="sm"
                   :items="capabilityTypeOptions"
                   :label="t('logical.capabilityFields.type')"
                   hide-message
@@ -170,6 +162,7 @@
                 />
                 <VSelect
                   :model-value="capabilityAccessLabel(capability.access)"
+                  size="sm"
                   :items="capabilityAccessOptions"
                   :label="t('logical.capabilityFields.access')"
                   hide-message
@@ -177,15 +170,17 @@
                 />
                 <VTextField
                   :model-value="capability.unit ?? ''"
+                  size="sm"
                   :label="t('logical.capabilityFields.unit')"
                   hide-message
                   @update:model-value="onCapabilityUnitInput(index, $event)"
                 />
               </div>
 
-              <div v-if="capability.type === 'number'" class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div v-if="capability.type === 'number'" class="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <VTextField
                   :model-value="capability.min ?? ''"
+                  size="sm"
                   type="number"
                   :label="t('logical.capabilityFields.min')"
                   hide-message
@@ -193,6 +188,7 @@
                 />
                 <VTextField
                   :model-value="capability.max ?? ''"
+                  size="sm"
                   type="number"
                   :label="t('logical.capabilityFields.max')"
                   hide-message
@@ -200,6 +196,7 @@
                 />
                 <VTextField
                   :model-value="capability.step ?? ''"
+                  size="sm"
                   type="number"
                   :label="t('logical.capabilityFields.step')"
                   hide-message
@@ -211,7 +208,7 @@
         </div>
       </section>
 
-      <section class="space-y-3">
+      <section class="space-y-2">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h3 class="text-xs font-semibold uppercase tracking-wide text-gray-dark-25 dark:text-gray-main">{{ t('logical.bindings') }}</h3>
           <VButton
@@ -229,12 +226,13 @@
         <p v-if="!rawOptions.length" class="text-xs text-gray-dark-25 dark:text-gray-main">{{ t('logical.noRawEntities') }}</p>
         <p v-if="!bindings.length" class="text-xs text-gray-dark-25 dark:text-gray-main">{{ t('logical.bindingsEmpty') }}</p>
 
-        <div v-else class="space-y-3">
+        <div v-else class="space-y-2">
           <VCard v-for="(binding, index) in bindings" :key="binding.id" variant="outline" padding="none">
-            <div class="space-y-3 p-4">
-              <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div class="space-y-2 p-3">
+              <div class="grid grid-cols-1 gap-2 md:grid-cols-3">
                 <VSelect
                   :model-value="capabilityLabel(binding.capabilityKey)"
+                  size="sm"
                   :items="capabilityOptions"
                   :label="t('logical.fields.capability')"
                   hide-message
@@ -242,14 +240,15 @@
                 />
                 <VSelect
                   :model-value="directionLabel(binding.direction)"
+                  size="sm"
                   :items="directionOptions"
                   :label="t('logical.fields.direction')"
                   hide-message
                   @change="onBindingDirectionChange(index, $event)"
                 />
                 <VSelect
-                  class="md:col-span-2"
                   :model-value="bindingRawLabel(binding)"
+                  size="sm"
                   :items="rawOptions"
                   :label="t('logical.fields.source')"
                   hide-message
@@ -277,43 +276,12 @@
         </div>
       </section>
 
-      <section class="space-y-3">
-        <h3 class="text-xs font-semibold uppercase tracking-wide text-gray-dark-25 dark:text-gray-main">{{ t('logical.testTitle') }}</h3>
-
-        <template v-if="device && testableCapabilities.length">
-          <div
-            v-for="capability in testableCapabilities"
-            :key="capability.draftId"
-            class="flex flex-wrap items-center justify-between gap-2"
-          >
-            <p class="min-w-0 text-sm text-gray-dark-40 dark:text-white">
-              {{ capability.name.trim() || capability.key }}
-              <span class="ml-1 text-xs text-gray-dark-25 dark:text-gray-main">{{ capabilityStateValue(capability) }}</span>
-            </p>
-            <VButton
-              size="sm"
-              :color="isTestOn(capability) ? 'cyan' : 'gray'"
-              :variant="isTestOn(capability) ? 'soft' : 'outline'"
-              :loading="isTestBusy(capability.key)"
-              :disabled="Boolean(actionBusy)"
-              @click="onTestCapability(capability)"
-            >
-              <VIcon :name="isTestOn(capability) ? 'stop-circle' : 'play-circle'" class="mr-1 size-4" />
-              {{ isTestOn(capability) ? t('logical.turnOff') : t('logical.turnOn') }}
-            </VButton>
-          </div>
-        </template>
-        <p v-else class="text-xs text-gray-dark-25 dark:text-gray-main">{{ t('logical.testUnavailable') }}</p>
-      </section>
-
       <VAlert v-if="formError || saveError" variant="error" :title="formError || saveError" />
     </div>
 
     <template #footer>
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <p v-if="isCreate" class="text-xs text-gray-dark-25 dark:text-gray-main">{{ t('logical.createHint') }}</p>
-        <span v-else />
-        <VButton color="blue" :loading="isSaving" :disabled="isSaving" @click="onSaveClick">{{ t('logical.save') }}</VButton>
+      <div class="flex justify-end">
+        <VButton size="sm" color="blue" :loading="isSaving" :disabled="isSaving" @click="onSaveClick">{{ t('logical.save') }}</VButton>
       </div>
     </template>
   </VCard>
@@ -328,18 +296,15 @@ import {
   buildRawEntityOptions,
   createLogicalUuid,
   formatLogicalAliases,
-  formatLogicalCapabilityValue,
   formatLogicalValue,
   parseLogicalAliases,
   parseOptionalLogicalNumber,
   rawEntityRefKey,
   slugifyLogicalName,
-  toLogicalOn,
 } from '@/utils/logical.ts';
 import type {
   ILogicalBinding,
   ILogicalCapability,
-  ILogicalCapabilityState,
   ILogicalDevice,
   ILogicalRawEntityOption,
   ILogicalValueLabels,
@@ -372,7 +337,7 @@ const {
   isSaving = false,
   isDeleting = false,
   saveError = '',
-  actionBusy = null,
+  embedded = false,
 } = defineProps<ILogicalDeviceDetailProps>();
 const emit = defineEmits<ILogicalDeviceDetailEmits>();
 const { t } = useI18n();
@@ -460,15 +425,6 @@ const capabilityLabel = (key: string): string =>
 
 const directionLabel = (direction: TLogicalBindingDirection): string => t(`logical.direction.${direction}`);
 
-const capabilityState = (capability: ILogicalCapability): ILogicalCapabilityState | undefined =>
-  device?.state?.[capability.key];
-
-const capabilityStateValue = (capability: ILogicalCapability): string =>
-  formatLogicalCapabilityValue(capability, capabilityState(capability), valueLabels.value);
-
-const capabilityStatus = (capability: ILogicalCapability): string =>
-  t(`logical.status.${capabilityState(capability)?.status ?? 'unknown'}`);
-
 const bindingRawValue = (binding: ILogicalBinding): string =>
   binding.deviceId && binding.entityKey ? rawEntityRefKey(binding.deviceId, binding.entityKey) : '';
 
@@ -487,17 +443,6 @@ const rawPreviewLabel = (binding: ILogicalBinding): string => {
   else if (option.entity.writable) status = t('logical.rawWritable');
   return `${t('logical.rawValue')}: ${value} · ${status}`;
 };
-
-const testableCapabilities = computed(() =>
-  draftCapabilities.value.filter(
-    capability => !capability.isNew && capability.type === 'on_off' && capability.access === 'rw',
-  ),
-);
-
-const isTestOn = (capability: ILogicalCapability): boolean => toLogicalOn(capabilityState(capability)?.value);
-
-const isTestBusy = (capabilityKey: string): boolean =>
-  Boolean(actionBusy && device && actionBusy.logicalId === device.logicalId && actionBusy.capabilityKey === capabilityKey);
 
 const onNameInput = (value: string): void => {
   form.name = value;
@@ -646,11 +591,6 @@ const onBindingRawChange = (index: number, item: ILogicalRawEntityOption): void 
 
 const onRemoveBinding = (index: number): void => {
   bindings.value.splice(index, 1);
-};
-
-const onTestCapability = (capability: ILogicalCapability): void => {
-  if (!device || actionBusy) return;
-  emit('action', device, capability, !toLogicalOn(capabilityState(capability)?.value));
 };
 
 const buildCapability = (draft: ILogicalCapabilityDraft): ILogicalCapability => {

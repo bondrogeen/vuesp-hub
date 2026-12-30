@@ -289,14 +289,14 @@
         </div>
 
         <div v-if="editorOverrideTts && showEditorApiKey" class="flex flex-col gap-2">
-          <VoiceApiKeyField
+          <VTextField
             :model-value="editorForm.apiKey"
+            type="password"
+            autocomplete="off"
             :label="t('voice.pages.devices.editor.apiKey')"
             :placeholder="editorApiKeyPlaceholder"
-            :has-api-key="Boolean(editorInitialApiKey)"
-            :is-clearing="editorForm.clearApiKey"
+            hide-message
             @update:model-value="onEditorApiKeyInput"
-            @request-clear="onEditorRequestClearApiKey"
           />
           <p class="text-xs text-gray-dark-30 dark:text-gray-light-10">{{ t('voice.pages.devices.editor.apiKeyHint') }}</p>
         </div>
@@ -372,7 +372,6 @@ import {
   VIcon,
 } from 'vuesp-components/components';
 
-import VoiceApiKeyField from '@/components/voice/VoiceApiKeyField.vue';
 import VoiceSectionNav from '@/components/voice/VoiceSectionNav.vue';
 import { api } from '@/utils/helpers.ts';
 import {
@@ -745,11 +744,6 @@ const onEditorSampleRateInput = (value: string): void => {
 const onEditorApiKeyInput = (value: string): void => {
   editorForm.value.apiKey = value;
   if (value.trim()) editorForm.value.clearApiKey = false;
-};
-
-const onEditorRequestClearApiKey = (): void => {
-  editorForm.value.apiKey = '';
-  editorForm.value.clearApiKey = true;
 };
 
 const saveProfile = async (): Promise<void> => {

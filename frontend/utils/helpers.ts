@@ -20,6 +20,7 @@ const apiErrorKeys: Record<string, string> = {
   'A device at this IP address is already registered': 'errors.deviceAlreadyRegistered',
   'Device not found': 'errors.deviceNotFound',
   'Name must contain 1 to 64 characters': 'errors.deviceNameLength',
+  'Current password is invalid': 'auth.currentPasswordInvalid',
 };
 
 const basePath = '/api/v1';

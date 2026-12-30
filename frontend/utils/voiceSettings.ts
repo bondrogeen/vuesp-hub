@@ -19,6 +19,7 @@ export const clonePublicVoiceSettings = (settings: IVoiceSettings): IVoiceSettin
     language: settings.asr.language,
     apiKey: '',
     hasApiKey: Boolean(settings.asr.hasApiKey),
+    apiKeyPreview: settings.asr.apiKeyPreview ?? '',
     customWords: settings.asr.customWords,
     replacements: settings.asr.replacements,
   },
@@ -31,6 +32,7 @@ export const clonePublicVoiceSettings = (settings: IVoiceSettings): IVoiceSettin
     output: settings.tts.output,
     apiKey: '',
     hasApiKey: Boolean(settings.tts.hasApiKey),
+    apiKeyPreview: settings.tts.apiKeyPreview ?? '',
   },
   llm: {
     provider: settings.llm.provider,
@@ -38,6 +40,7 @@ export const clonePublicVoiceSettings = (settings: IVoiceSettings): IVoiceSettin
     model: settings.llm.model,
     apiKey: '',
     hasApiKey: Boolean(settings.llm.hasApiKey),
+    apiKeyPreview: settings.llm.apiKeyPreview ?? '',
     systemPrompt: settings.llm.systemPrompt,
     temperature: settings.llm.temperature,
     toolsEnabled: settings.llm.toolsEnabled,
@@ -123,6 +126,12 @@ export const voiceProviderLabel = (
   translate: (key: string) => string,
 ): string => translate(`voice.settings.providerLabels.${section}.${value}`);
 
+export const voiceProviderDescription = (
+  section: TVoiceSettingsSection,
+  value: string,
+  translate: (key: string) => string,
+): string => translate(`voice.settings.providerDescriptions.${section}.${value}`);
+
 export const voiceProviderOptions = (
   section: TVoiceSettingsSection,
   values: readonly string[],
@@ -131,8 +140,88 @@ export const voiceProviderOptions = (
   values.map(value => ({
     name: voiceProviderLabel(section, value, translate),
     value,
-    description: translate(`voice.settings.providerDescriptions.${section}.${value}`),
+    description: voiceProviderDescription(section, value, translate),
   }));
+
+export type TVoiceConnectionState = 'idle' | 'loading' | 'ok' | 'error';
+
+export type TVoiceConnectionStatusKind = 'idle' | 'configure' | 'checking' | 'ok' | 'error';
+
+export const resolveVoiceConnectionStatus = (
+  isReady: boolean,
+  state: TVoiceConnectionState,
+): TVoiceConnectionStatusKind => {
+  if (!isReady) return 'configure';
+  if (state === 'loading') return 'checking';
+  if (state === 'error') return 'error';
+  if (state === 'ok') return 'ok';
+  return 'idle';
+};
+
+export type TVoiceSaveBlockReason =
+  | 'localModel'
+  | 'connectionNotReady'
+  | 'connectionNotChecked'
+  | 'serverModel'
+  | 'voice'
+  | 'noChanges';
+
+export interface IVoiceSaveAvailabilityInput {
+  isLocal: boolean;
+  model: string;
+  isLocalModelInstalled: boolean;
+  isConnectionReady: boolean;
+  connectionState: TVoiceConnectionState;
+  availableModels: readonly string[];
+  voice?: string;
+  availableVoices?: readonly string[];
+  isDirty?: boolean;
+}
+
+export interface IVoiceSaveAvailability {
+  canSave: boolean;
+  reason: TVoiceSaveBlockReason | null;
+}
+
+export const VOICE_SAVE_BLOCK_REASON_KEYS: Record<TVoiceSaveBlockReason, string> = {
+  localModel: 'voice.settings.saveBlockedLocalModel',
+  connectionNotReady: 'voice.settings.saveBlockedConnection',
+  connectionNotChecked: 'voice.settings.saveBlockedConnectionCheck',
+  serverModel: 'voice.settings.saveBlockedServerModel',
+  voice: 'voice.settings.saveBlockedVoice',
+  noChanges: 'voice.settings.saveBlockedNoChanges',
+};
+
+export const checkVoiceSaveAvailability = (
+  input: IVoiceSaveAvailabilityInput,
+): IVoiceSaveAvailability => {
+  const model = input.model.trim();
+  if (input.isLocal) {
+    if (!model || !input.isLocalModelInstalled) {
+      return { canSave: false, reason: 'localModel' };
+    }
+  } else {
+    if (!input.isConnectionReady) {
+      return { canSave: false, reason: 'connectionNotReady' };
+    }
+    if (input.connectionState !== 'ok') {
+      return { canSave: false, reason: 'connectionNotChecked' };
+    }
+    if (!model || !input.availableModels.includes(model)) {
+      return { canSave: false, reason: 'serverModel' };
+    }
+  }
+  if (input.availableVoices !== undefined) {
+    const voice = (input.voice ?? '').trim();
+    if (!voice || !input.availableVoices.includes(voice)) {
+      return { canSave: false, reason: 'voice' };
+    }
+  }
+  if (input.isDirty === false) {
+    return { canSave: false, reason: 'noChanges' };
+  }
+  return { canSave: true, reason: null };
+};
 
 export const voiceProviderModels = (
   catalog: IVoiceProviderCatalog,
@@ -182,6 +271,35 @@ export const voiceAsrLanguageOptions = (
   }));
 };
 
+const VOICE_ASR_KNOWN_LANGUAGE_CODES = new Set<string>([
+  ...VOICE_ASR_LANGUAGE_VALUES,
+  'bg', 'hr', 'cs', 'da', 'nl', 'et', 'fi', 'fr', 'de', 'el', 'hu', 'it',
+  'lv', 'lt', 'mt', 'pl', 'pt', 'ro', 'sk', 'sl', 'es', 'sv', 'uk',
+]);
+
+export const voiceAsrLanguageOptionsForModel = (
+  languages: readonly string[],
+  translate: (key: string) => string,
+  currentValue?: string,
+  options: { allowAuto?: boolean } = {},
+): IVoiceSelectOption[] => {
+  const values: string[] = [];
+  if (options.allowAuto) values.push('auto');
+  for (const language of languages) {
+    const normalized = language.trim().toLowerCase();
+    if (!normalized || values.includes(normalized)) continue;
+    values.push(normalized);
+  }
+  const current = currentValue?.trim().toLowerCase();
+  if (current && !values.includes(current)) values.push(current);
+  return values.map(value => ({
+    name: VOICE_ASR_KNOWN_LANGUAGE_CODES.has(value)
+      ? translate(`voice.pages.asr.languages.${value}`)
+      : value,
+    value,
+  }));
+};
+
 export const parseFiniteNumber = (value: string): number | null => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
@@ -207,20 +325,20 @@ export interface IVoiceLlmProviderDefaults {
 
 export const VOICE_TTS_PROVIDER_DEFAULTS: Record<TVoiceTtsProvider, IVoiceTtsProviderDefaults> = {
   sherpa: {
-    url: 'http://127.0.0.1:8765',
+    url: '',
     model: 'vits-piper-ru_RU-dmitri-medium',
     voice: 'dmitri',
     sampleRate: 22_050,
   },
   gigaedge: {
-    url: 'http://127.0.0.1:8765',
+    url: '',
     model: 'gigaedge-ru',
     voice: 'ru-giga-f01',
     sampleRate: 24_000,
   },
   openai: {
     url: 'https://api.openai.com/v1',
-    model: 'tts-1',
+    model: '',
     voice: 'alloy',
     sampleRate: 24_000,
   },
@@ -228,14 +346,16 @@ export const VOICE_TTS_PROVIDER_DEFAULTS: Record<TVoiceTtsProvider, IVoiceTtsPro
 
 export const VOICE_ASR_PROVIDER_DEFAULTS: Record<TVoiceAsrProvider, IVoiceAsrProviderDefaults> = {
   sherpa: {
-    url: 'http://127.0.0.1:8765',
+    url: '',
     model: 'sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16',
     language: 'ru',
   },
   openai: {
     url: 'https://api.openai.com/v1',
-    model: 'whisper-1',
-    language: 'ru',
+    model: '',
+    // OpenAI /models не отдаёт список языков — язык выбираем из generic-кодов auto/ru/en,
+    // по умолчанию автоопределение.
+    language: 'auto',
   },
 };
 
@@ -246,7 +366,7 @@ export const VOICE_LLM_PROVIDER_DEFAULTS: Record<TVoiceLlmProvider, IVoiceLlmPro
   },
   openai: {
     url: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini',
+    model: '',
   },
 };
 
@@ -257,6 +377,7 @@ const LLM_PRESET_URLS = [
   'http://127.0.0.1:8000/v1',
   'http://127.0.0.1:1234/v1',
   'https://api.openai.com/v1',
+  'https://api.deepseek.com/v1',
 ];
 
 const uniqueUrls = (urls: readonly string[]): string[] => [...new Set(urls)];
@@ -275,7 +396,7 @@ export const VOICE_LLM_KNOWN_URLS = uniqueUrls([
 ]);
 
 export const VOICE_LLM_KNOWN_MODELS = uniqueUrls(
-  Object.values(VOICE_LLM_PROVIDER_DEFAULTS).map(item => item.model),
+  Object.values(VOICE_LLM_PROVIDER_DEFAULTS).map(item => item.model).filter(Boolean),
 );
 
 const normalizeUrlForCompare = (url: string): string => url.trim().replace(/\/+$/, '');
@@ -291,6 +412,7 @@ export const resolveProviderUrl = (
   targetDefaultUrl: string,
   knownUrls: readonly string[],
 ): string => {
+  if (!targetDefaultUrl) return '';
   const trimmed = currentUrl.trim();
   if (!trimmed || isKnownProviderUrl(trimmed, knownUrls)) return targetDefaultUrl;
   return currentUrl;

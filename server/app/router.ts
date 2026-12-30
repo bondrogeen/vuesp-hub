@@ -37,8 +37,15 @@ import { createAdapterRouter } from '@server/modules/adapters/api/adapterRoutes.
 import { createDashboardPreviewRouter } from '@server/modules/dashboardPreview/api/dashboardPreviewRoutes.ts';
 import { createVoiceSettingsRouter } from '@server/modules/voice/settingsRoutes.ts';
 import { createVoiceLabRouter } from '@server/modules/voice/labRoutes.ts';
+import { createVoiceDeps } from '@server/modules/voice/routes.ts';
+import type { IMcpDeps } from '@server/modules/voice/mcp.ts';
 import { createVoiceModelRoutes } from '@server/modules/voice/modelRoutes.ts';
 import { createVoiceModelManager, type IVoiceModelManager } from '@server/modules/voice/modelManager.ts';
+import { createVoiceComponentRoutes } from '@server/modules/voice/componentRoutes.ts';
+import { getPiperPhonemizeManager } from '@server/modules/voice/piperPhonemize.ts';
+import { getLocalVoiceRuntime, type ILocalVoiceRuntime } from '@server/modules/voice/localRuntime.ts';
+import { createVoiceProviders, type TVoiceProvidersFactory } from '@server/modules/voice/providers.ts';
+import { resolveVoicePaths } from '@server/modules/voice/voicePaths.ts';
 import { createVoiceProfilesRouter } from '@server/modules/voice/profileRoutes.ts';
 import { createVoiceTraceRouter } from '@server/modules/voice/traceRoutes.ts';
 import type { IVoiceTraceStore } from '@server/modules/voice/trace.ts';
@@ -60,6 +67,9 @@ export const createRouter = ({
   logical,
   voiceSettings,
   voiceModels,
+  voiceProviders,
+  voiceDeps,
+  localVoice: localVoiceOption,
   voiceProfiles,
   voiceSessions,
   voiceTrace,
@@ -87,6 +97,9 @@ export const createRouter = ({
   logical?: LogicalService;
   voiceSettings?: IVoiceSettingsFacade;
   voiceModels?: IVoiceModelManager;
+  voiceProviders?: TVoiceProvidersFactory;
+  voiceDeps?: IMcpDeps;
+  localVoice?: ILocalVoiceRuntime;
   voiceProfiles?: IVoiceProfilesStore;
   voiceSessions?: IVoiceSessionRegistry;
   voiceTrace?: IVoiceTraceStore;
@@ -125,11 +138,28 @@ export const createRouter = ({
   if (logical) router.use('/logical', createLogicalRouter(logical));
   if (voiceTrace) router.use('/voice/trace', createVoiceTraceRouter({ store: voiceTrace }));
   if (voiceSettings) {
+    const paths = resolveVoicePaths({ ...(dataDirectory ? { dataDirectory } : {}) });
+    const localVoice = localVoiceOption ?? getLocalVoiceRuntime({ paths });
+    const providers: TVoiceProvidersFactory = voiceProviders
+      ?? (settings => createVoiceProviders(settings, { localVoice }));
+    router.use('/voice/components', createVoiceComponentRoutes({
+      piperPhonemize: getPiperPhonemizeManager({ paths }),
+    }));
     router.use('/voice/settings', createVoiceSettingsRouter({
       settings: voiceSettings,
+      providers,
       ...(onVoiceReload ? { onChange: onVoiceReload } : {}),
     }));
-    router.use('/voice/lab', createVoiceLabRouter({ settings: voiceSettings }));
+    const resolvedVoiceDeps = voiceDeps
+      ?? (objects && actions
+        ? createVoiceDeps({ objects, actions, storeModel, ...(logical ? { logical } : {}) })
+        : undefined);
+    router.use('/voice/lab', createVoiceLabRouter({
+      settings: voiceSettings,
+      providers,
+      localVoice,
+      ...(resolvedVoiceDeps ? { deps: resolvedVoiceDeps } : {}),
+    }));
     const manager = voiceModels ?? createVoiceModelManager({ dataDirectory, settings: voiceSettings });
     router.use('/voice/models', createVoiceModelRoutes({ manager }));
     const profiles = voiceProfiles

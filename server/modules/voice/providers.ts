@@ -7,6 +7,7 @@ import {
   type IVoiceTtsSettings,
 } from '@root/shared/voiceSettings.ts';
 import { applyVoiceDictionary, buildAsrPrompt } from './dictionary.ts';
+import { getLocalVoiceRuntime, type ILocalVoiceRuntime } from './localRuntime.ts';
 
 export interface IProviderHealth {
   ok: boolean;
@@ -64,6 +65,7 @@ export interface ILlmProvider {
   ): Promise<ILlmResponse>;
   health?(signal?: AbortSignal): Promise<IProviderHealth>;
   listModels?(signal?: AbortSignal): Promise<string[]>;
+  listLoadedModels?(signal?: AbortSignal): Promise<string[]>;
 }
 
 export interface IVoiceProviders {
@@ -73,7 +75,14 @@ export interface IVoiceProviders {
   health(signal?: AbortSignal): Promise<{ asr: IProviderHealth; tts: IProviderHealth; llm: IProviderHealth }>;
 }
 
-export type TVoiceProvidersFactory = (settings: IVoiceSettings) => IVoiceProviders;
+export interface IVoiceProvidersOptions {
+  localVoice?: ILocalVoiceRuntime;
+}
+
+export type TVoiceProvidersFactory = (
+  settings: IVoiceSettings,
+  options?: IVoiceProvidersOptions,
+) => IVoiceProviders;
 
 export const VOICE_PROVIDER_TIMEOUTS = {
   asr: 30_000,
@@ -347,57 +356,30 @@ const healthFromResponse = async (
   }
 };
 
-const createSherpaAsr = (settings: IVoiceAsrSettings): IAsrProvider => {
-  const base = normalizeBaseUrl(settings.url);
-  return {
-    transcribe: async (pcm, sampleRate, signal) => {
-      const payload = {
-        pcmBase64: pcm.toString('base64'),
-        sampleRate,
-        language: settings.language,
-        model: settings.model,
-      };
-      const response = await requestJson<{ text?: unknown }>(
-        `${base}/transcribe`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        },
-        VOICE_PROVIDER_TIMEOUTS.asr,
-        signal,
-      );
-      return typeof response.text === 'string' ? response.text.trim() : '';
-    },
-    checkTurn: async (pcm, sampleRate, signal) => {
-      try {
-        const response = await requestJson<unknown>(
-          `${base}/turn`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              pcmBase64: pcm.toString('base64'),
-              sampleRate,
-            }),
-          },
-          VOICE_PROVIDER_TIMEOUTS.turn,
-          signal,
-        );
-        if (!isPlainRecord(response)) return null;
-        const complete = Boolean(response.complete);
-        const rawProbability = Number(response.probability) || 0;
-        const probability = Number.isFinite(rawProbability)
-          ? Math.max(0, Math.min(1, rawProbability))
-          : 0;
-        return { complete, probability };
-      } catch {
-        return null;
+const createLocalAsr = (
+  settings: IVoiceAsrSettings,
+  runtime: ILocalVoiceRuntime,
+): IAsrProvider => ({
+  transcribe: (pcm, sampleRate, signal) =>
+    runtime.transcribe(pcm, sampleRate, settings.language, settings.model, signal),
+  health: async signal => {
+    try {
+      const status = await runtime.health({ kind: 'asr', model: settings.model }, signal);
+      if (!status.ok) {
+        return { ok: false, message: status.message ?? 'Local ASR runtime is unavailable' };
       }
-    },
-    health: signal => healthFromResponse(`${base}/health`, { method: 'GET' }, signal),
-  };
-};
+      if (!status.sherpa) {
+        return { ok: false, message: 'sherpa-onnx runtime is not available' };
+      }
+      if (settings.model && status.modelInstalled === false) {
+        return { ok: false, message: `ASR model is not installed: ${settings.model}` };
+      }
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, message: errorMessage(error) };
+    }
+  },
+});
 
 const createOpenAiAsr = (settings: IVoiceAsrSettings): IAsrProvider => {
   const base = normalizeBaseUrl(settings.url);
@@ -431,31 +413,45 @@ const createOpenAiAsr = (settings: IVoiceAsrSettings): IAsrProvider => {
   };
 };
 
-const createSherpaTts = (settings: IVoiceTtsSettings): ITtsProvider => {
-  const base = normalizeBaseUrl(settings.url);
-  return {
-    synthesize: async (text, signal) => {
-      const result = await requestBuffer(
-        `${base}/synthesize`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text, model: settings.model, voice: settings.voice, speed: 1 }),
-        },
-        VOICE_PROVIDER_TIMEOUTS.tts,
-        signal,
-      );
-      if (!result.ok) {
-        const body = errorBodyText(result.body);
-        throw new Error(`TTS service returned HTTP ${result.status}${body ? `: ${body}` : ''}`);
+const createLocalTts = (
+  settings: IVoiceTtsSettings,
+  runtime: ILocalVoiceRuntime,
+  engine: 'sherpa' | 'gigaedge',
+): ITtsProvider => ({
+  synthesize: async (text, signal) => {
+    const result = await runtime.synthesize(text, settings.model, settings.voice, 1, signal);
+    const sampleRate = Number.isFinite(result.sampleRate) && result.sampleRate > 0
+      ? result.sampleRate
+      : settings.sampleRate;
+    return { sampleRate, pcm: result.pcm };
+  },
+  health: async signal => {
+    try {
+      const status = await runtime.health({ kind: 'tts', model: settings.model, voice: settings.voice }, signal);
+      if (!status.ok) {
+        return { ok: false, message: status.message ?? 'Local TTS runtime is unavailable' };
       }
-      const headerRate = Number(result.headers.get('x-sample-rate'));
-      const sampleRate = Number.isFinite(headerRate) && headerRate > 0 ? headerRate : settings.sampleRate;
-      return { sampleRate, pcm: result.body };
-    },
-    health: signal => healthFromResponse(`${base}/health`, { method: 'GET' }, signal),
-  };
-};
+      if (engine === 'gigaedge') {
+        if (status.platform && status.platform !== 'linux-x64') {
+          return { ok: false, message: 'GigaEdge TTS is supported only on linux-x64' };
+        }
+        if (!status.gigaedge) {
+          return { ok: false, message: 'GigaEdge engine or model is not installed' };
+        }
+        return { ok: true };
+      }
+      if (!status.piperComponent) {
+        return { ok: false, message: 'piper-phonemize component is not installed' };
+      }
+      if (settings.model && status.modelInstalled === false) {
+        return { ok: false, message: `TTS model is not installed: ${settings.model}` };
+      }
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, message: errorMessage(error) };
+    }
+  },
+});
 
 const createOpenAiTts = (settings: IVoiceTtsSettings): ITtsProvider => {
   const base = normalizeBaseUrl(settings.url);
@@ -678,7 +674,8 @@ const createOllamaLlm = (settings: IVoiceLlmSettings): ILlmProvider => {
         options,
       };
       if (tools.length) body.tools = tools;
-      if (settings.keepAlive.trim()) body.keep_alive = settings.keepAlive.trim();
+      const keepAlive = settings.keepAlive.trim();
+      if (keepAlive) body.keep_alive = keepAlive === '-1' ? -1 : keepAlive;
       const response = await requestJson<{
         message?: { content?: unknown; tool_calls?: unknown };
       }>(
@@ -713,13 +710,33 @@ const createOllamaLlm = (settings: IVoiceLlmSettings): ILlmProvider => {
         .map(item => (isPlainRecord(item) && typeof item.name === 'string' ? item.name.trim() : ''))
         .filter(Boolean);
     },
+    listLoadedModels: async signal => {
+      const response = await requestJson<{ models?: Array<{ name?: unknown; model?: unknown }> }>(
+        `${base}/api/ps`,
+        { method: 'GET', headers: buildLlmHeaders(settings, false) },
+        VOICE_PROVIDER_TIMEOUTS.health,
+        signal,
+      );
+      if (!Array.isArray(response.models)) return [];
+      return response.models
+        .map(item => {
+          if (!isPlainRecord(item)) return '';
+          if (typeof item.name === 'string' && item.name.trim()) return item.name.trim();
+          return typeof item.model === 'string' ? item.model.trim() : '';
+        })
+        .filter(Boolean);
+    },
   };
 };
 
-export const createVoiceProviders: TVoiceProvidersFactory = (settings: IVoiceSettings): IVoiceProviders => {
+export const createVoiceProviders: TVoiceProvidersFactory = (
+  settings: IVoiceSettings,
+  options: IVoiceProvidersOptions = {},
+): IVoiceProviders => {
+  const localVoice = options.localVoice ?? getLocalVoiceRuntime();
   const rawAsr = settings.asr.provider === 'openai'
     ? createOpenAiAsr(settings.asr)
-    : createSherpaAsr(settings.asr);
+    : createLocalAsr(settings.asr, localVoice);
   const checkTurn = rawAsr.checkTurn;
   const asr: IAsrProvider = {
     transcribe: async (pcm, sampleRate, signal) => {
@@ -732,10 +749,10 @@ export const createVoiceProviders: TVoiceProvidersFactory = (settings: IVoiceSet
     ...(checkTurn ? { checkTurn } : {}),
     ...(rawAsr.health ? { health: rawAsr.health } : {}),
   };
-  // sherpa/piper and gigaedge are both served by the local sidecar.
+  // sherpa/piper and gigaedge run in the in-hub JS worker runtime.
   const rawTts = settings.tts.provider === 'openai'
     ? createOpenAiTts(settings.tts)
-    : createSherpaTts(settings.tts);
+    : createLocalTts(settings.tts, localVoice, settings.tts.provider);
   const tts: ITtsProvider = {
     synthesize: async (text, signal) => {
       const result = await rawTts.synthesize(text, signal);

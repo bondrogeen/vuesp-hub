@@ -27,16 +27,26 @@ Vuesp Hub — voice module
   ├─ hello handshake (5 с) → upsert endpoint → профиль → effective settings
   ├─ sessionRegistry: одна активная сессия на endpoint
   └─ orchestrator (server/modules/voice/orchestrator.ts)
-        ├─ ASR: services/voice-local (sherpa-onnx: streaming zipformer, offline GigaAM v4 ru-en,
+        ├─ ASR: локальный рантайм хаба (worker_threads + sherpa-onnx-node:
+        │       streaming zipformer, offline GigaAM v4 ru-en,
         │       Parakeet TDT v3/Ultra, Whisper) или OpenAI-compatible
-        ├─ VAD/Turn: Silero VAD, Smart Turn v3.2;
-        │       при недоступности — RMS-фолбэк и завершение по silenceMs
+        ├─ VAD/Turn: встроенный RMS/silenceMs; опциональный checkTurn
+        │       (локальный ASR его не предоставляет)
         ├─ LLM: OpenAI-compatible /chat/completions (vLLM, llama.cpp,
         │       LM Studio, LocalAI, облако) или нативный Ollama /api/chat
         │       └─ function calling → MCP tools хаба
-        └─ TTS: services/voice-local (piper-tts, 4 русских голоса;
-                 GigaEdge через kesha-engine) или OpenAI-compatible
+        └─ TTS: локальный рантайм хаба (piper через компонент
+                 piper-phonemize, 4 русских голоса; GigaEdge через
+                 kesha-engine, только linux-x64) или OpenAI-compatible
 ```
+
+Локальный голос (`asr.provider = "sherpa"`, `tts.provider = "sherpa" |
+"gigaedge"`) выполняется в JS/Node внутри хаба: клиент
+`server/modules/voice/localRuntime.ts` общается через `worker_threads` с
+воркером `server/modules/voice/voice-worker.cjs`, использующим
+`sherpa-onnx-node@2.0.4` (Apache-2.0, нативный addon в зависимостях хаба).
+Отдельный HTTP-сервис, порт `8765` и системный Python для этого не нужны.
+VAD/Turn (Silero VAD, Smart Turn) из legacy-сайдкара в MVP не перенесены.
 
 Оркестратор (`server/modules/voice/orchestrator.ts`) сам сегментирует входной
 аудиопоток, вызывает ASR, собирает диалог с LLM, при необходимости выполняет
@@ -61,6 +71,85 @@ Vuesp Hub — voice module
 (`HassTurnOn`/`HassTurnOff`, позиции, яркость, климат, медиа и т. д.).
 Ответы инструментов возвращаются в LLM как сообщения `role: "tool"`; за один
 ход выполняется не более 4 раундов вызова инструментов.
+
+Перед ходом оркестратор загружает живые сущности через `deps.loadEntities()`.
+System prompt не зависит от текущих показаний: базовый `systemPrompt` плюс
+компактный блок `Устройства (имя | зона)` со строками `- Имя | Зона` (и
+инструкция по управлению). Показания датчиков в system prompt больше не
+входят: текущее сообщение пользователя дополняется префиксом
+`Актуальные показания датчиков: ...` только для доменов `sensor` и
+`binary_sensor`. В истории диалога сохраняется именно пользовательский текст
+с этим префиксом, поэтому системный префикс с инструментами и устройствами
+остаётся кэш-совместимым между ходами — это держит промпт прогретым и снижает
+задержку на удалённом Ollama. История тоже сделана кэш-совместимой: при
+достижении лимита `historyTurns` она очищается целиком перед записью нового
+хода, а не сдвигается скользящим окном (сдвиг меняет начало промпта и
+инвалидирует кэш удалённой LLM; при тёплом кэше ответы держатся в районе 2–5 с
+вместо ~20 с). Вопросы о показаниях модель отвечает по строке состояний, поэтому
+`homeassistant__GetLiveContext` в LLM не передаётся. Если загрузка не удалась
+или список пуст, контекст не добавляется.
+
+LLM видит 4 коротких алиаса инструментов, сопоставленных реальным MCP-тулзам:
+`turn_on` → `intent__HassTurnOn`, `turn_off` → `intent__HassTurnOff`,
+`set_light` → `light__HassLightSet`, `set_position` →
+`intent__HassSetPosition`. Описания алиасов даны коротко по-русски, чтобы
+модель уверенно выбирала `set_light` для команд яркости («потише», «ярче»,
+«притуши», «на N%»). Схема алиасов содержит только `name` и `area` (у
+`set_light` — ещё `brightness`, у `set_position` — `position`), без `domain`,
+и фильтруется по доступным доменам сущностей (`light`/`switch`/`cover`/`valve`
+для включения/выключения, `light` для яркости, `cover`/`valve` для позиции).
+При пустом списке сущностей или ошибке загрузки передаются все 4 алиаса как
+фолбэк; если сущности есть, но управляемых доменов среди них нет, список
+инструментов пуст. При выполнении и в трассировке алиас сопоставляется обратно
+реальному имени инструмента, а сообщение `role: "tool"` сохраняет имя алиаса.
+В LLM результат инструмента возвращается в компактном виде
+`{"success":true}` или `{"success":false,"error":...}`, тогда как в трассировке
+сохраняется полный результат. Если модель вместо `tool_calls` выводит вызов
+инструмента JSON-текстом в `content` (`{"name":...,"arguments":...}`, иногда в
+блоке кода markdown), оркестратор распознаёт его и выполняет как обычный вызов
+инструмента.
+
+Перед выполнением tool-call оркестратор нормализует аргументы (`object` →
+`name`), проверяет, что алиас входит в доступный набор, и для команд
+управления (кроме `set_light`) с непустым `name` сверяет, что найденные
+`filterTargets` сущности упомянуты в тексте пользователя либо команда
+обобщённая (`все`, `устройства`, ...). Если цель не найдена или не
+соответствует тексту, вызов отклоняется с ошибкой «Устройство не найдено»,
+`deps.execute` не вызывается, модель получает сообщение `role: "tool"` с
+ошибкой и отвечает отказом. Если модель вернула пустой `content` без
+tool-call в первом раунде, ассистент отвечает «Не понял команду. Повторите,
+пожалуйста.».
+
+Для wildcard-команд с глаголом и словом `все`/`всё` (например, «Алекса, выключи
+все реле», «выключи все устройства», «включи всё в зале») при
+`llm.toolsEnabled = true` перед LLM работает детерминированный fast-path: при
+указании зоны она уходит в `area`, общий объект
+(«устройства», «всё») даёт автозаполнение `{}`, конкретный объект вроде «реле» —
+в `name`. Команда сразу выполняется через `callVoiceTool` без вызова LLM, в
+трассировке помечается алиасом `planned`, ответ — «Готово.» или «Не удалось
+выполнить команду.». Инструкция инструментов в промпте содержит конкретные
+примеры для нескольких устройств и яркости: вызывать инструмент один раз с
+общей частью названия в `name` (например, «выключи все реле» → один `turn_off`
+с `{"name":"Реле"}`, «выключи все устройства» → `{}`, «сделай свет в зале
+потише» → `set_light` с `{"name":"Свет","area":"Зал","brightness":30}`,
+«поставь свет на 50%» → `set_light` с `{"name":"Свет","brightness":50}`), а
+также правило отказа: если подходящего устройства или инструмента нет, не
+вызывать другой инструмент и не подменять устройство, а ответить, что не
+умеешь это сделать.
+
+Для `turn_on`/`turn_off` при wildcard/автозаполнении `{}` или нескольких
+найденных сущностях выполнение терпимо к частичным сбоям: недоступные и
+офлайн-устройства перечисляются в `data.failed`, а остальные команды всё равно
+выполняются (при частичном успехе). Для одного явного устройства сохраняется
+строгая семантика «всё или ничего» с ошибкой при сбое.
+
+При поиске целей `filterTargets` нормализует латинские/кириллические
+гомоглифы, учитывает русские окончания (стемминг), нечёткое совпадение имени
+и зоны, алиасы сущностей, а значения `all`/`все` (и другие формы слова «весь»)
+в `name`, `area` и `domain` трактует как шаблон «любой». `name` авторитетен:
+`area` сужает найденные по имени совпадения, если это возможно, иначе
+используются совпадения по имени вместе с фильтром `domain`. Если `name`
+похож на домен (`light`, `switch`, ...), он трактуется как фильтр по домену.
 
 ## Протокол `/ws/voice` v2
 
@@ -271,8 +360,8 @@ TTS в `hello`.
 - `scheduleVoiceReload` в `server/app/server.ts` объединяет перезагрузку с
   дебаунсом ~50 мс и вызывает и bridge, и proxy; отложенный таймер очищается
   при shutdown;
-- сайдкар загружает новые ASR/TTS-модели лениво при первом запросе, поэтому
-  первый ответ после смены модели может быть медленнее.
+- локальный воркер голоса загружает новые ASR/TTS-модели лениво при первом
+  запросе, поэтому первый ответ после смены модели может быть медленнее.
 
 ### VAD и сессия оркестратора
 
@@ -280,8 +369,9 @@ TTS в `hello`.
 `effective settings.vad`:
 
 - `threshold` — порог RMS для определения речи (по умолчанию 150);
-- `silenceMs` — тишина после речи, после которой запускается проверка Smart Turn
-  (или фраза завершается сразу, если Smart Turn недоступен; по умолчанию 900 мс);
+- `silenceMs` — тишина после речи, после которой фраза завершается (или
+  запускается опциональная проверка `checkTurn`, если провайдер её
+  поддерживает; по умолчанию 900 мс);
 - `maxUtteranceMs` — максимальная длительность фразы (по умолчанию 12000 мс).
 
 Перед началом речи оркестратор держит pre-roll 300 мс, чтобы не потерять
@@ -289,9 +379,10 @@ TTS в `hello`.
 После завершения фразы аудио уходит в ASR; распознанный текст приходит
 клиенту как `request` с `turnId`, затем запускается LLM и озвучивание.
 
-Для локального ASR (`sherpa`) при достижении `silenceMs` оркестратор не
-финализирует фразу сразу, а вызывает `checkTurn` (POST `/turn` сайдкара,
-Smart Turn v3.2, таймаут 1.5 с) со снимком накопленного PCM:
+Встроенные провайдеры ASR (`sherpa` и `openai`) не предоставляют `checkTurn`,
+поэтому при достижении `silenceMs` фраза сразу финализируется и уходит в ASR.
+Оркестратор по-прежнему поддерживает опциональный `checkTurn` в интерфейсе
+`IAsrProvider` (таймаут 1.5 с) со снимком накопленного PCM:
 
 - `complete: false` — фраза не завершена: `silenceMs` сбрасывается в 0,
   оркестратор остаётся в прослушивании и при следующей тишине проверяет снова;
@@ -302,21 +393,22 @@ Smart Turn v3.2, таймаут 1.5 с) со снимком накопленно
   тишина во время проверки накапливается без повторного запуска и без
   финализации;
 - при достижении `maxUtteranceMs` фраза финализируется сразу, не дожидаясь
-  Smart Turn;
+  `checkTurn`;
 - `activate`/`cancel`/`text`/обрыв сокета/сброс VAD отменяют текущую проверку,
   поэтому поздний ответ не может запустить финализацию.
 
 Явное событие `speech_end` от клиента завершает фразу досрочно: при
-активном захвате и отсутствии обработки оно либо запускает `checkTurn` (при
-наличии Smart Turn), либо сразу финализирует utterance в ASR; если речь ещё
-не начиналась, pre-roll повышается до фразы с трассой `vad speech_start` и
-`hint: true`. Это позволяет не ждать `maxUtteranceMs` при push-to-talk.
+активном захвате и отсутствии обработки оно либо запускает `checkTurn` (если
+провайдер его поддерживает), либо сразу финализирует utterance в ASR; если
+речь ещё не начиналась, pre-roll повышается до фразы с трассой
+`vad speech_start` и `hint: true`. Это позволяет не ждать `maxUtteranceMs`
+при push-to-talk.
 
-Если `checkTurn` отсутствует (например, OpenAI-compatible ASR), поведение
-прежнее: по `silenceMs` фраза сразу завершается. В сайдкаре Smart Turn
-использует последние 8 секунд PCM (left-pad нулями) и Whisper log-mel
-признаки; `Silero VAD` (`/vad`) также обрезает ведущую/хвостовую тишину в
-`/transcribe` при `VOICE_VAD_TRIM != 0` (внутренние паузы сохраняются).
+Если `checkTurn` отсутствует (в том числе у встроенных провайдеров),
+поведение прежнее: по `silenceMs` фраза сразу завершается. VAD/Turn (Silero
+VAD, Smart Turn) из старого сайдкара в MVP не перенесены и хабом не
+используются; они остались только в legacy-инструменте
+`services/voice-local` (см. одноимённый раздел).
 
 Перед отправкой `llm.done` и `answer` текст ответа очищается
 `clampSpokenAnswer`: удаляются markdown-разметка, маркеры списков и переводы
@@ -478,8 +570,8 @@ interface IVoiceActiveSession {
   не менялся;
 - строка с непустым значением заменяет ключ;
 - `apiKey: null` очищает ключ;
-- при смене провайдера сохранённый ключ очищается, если новый ключ не
-  передан явно.
+- при смене провайдера или origin URL (схема/хост/порт) сохранённый ключ
+  очищается, если новый ключ не передан явно.
 
 ### Хранение
 
@@ -540,30 +632,35 @@ interface IVoiceActiveSession {
 Настройки описаны в `shared/voiceSettings.ts` (`IVoiceSettings`):
 
 - `asr`: `provider` (`sherpa` | `openai`), `url`, `model`, `language`,
-  `apiKey`, `customWords`, `replacements` (по умолчанию `sherpa`,
-  `http://127.0.0.1:8765`,
+  `apiKey`, `customWords`, `replacements` (по умолчанию `sherpa`, `url: ""`,
   `sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16`, `ru`).
-  Для `sherpa` доступны streaming-модели
+  `sherpa` — локальный провайдер без URL (при нормализации `url`
+  принудительно пустой); `openai` — OpenAI-compatible сервис, для него
+  `url` обязателен. Для `sherpa` доступны streaming-модели
   `sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16`,
   `sherpa-onnx-streaming-zipformer-small-ru-vosk-2025-08-16`,
   билингвальная offline-модель GigaAM v4 ru-en
   `sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28` (RU+EN,
-  смешанные фразы, пунктуация, MIT; в сайдкаре грузится через
-  `OfflineRecognizer.from_transducer` с `model_type="nemo_transducer"`) и
-  модели Parakeet `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8` и
+  смешанные фразы, пунктуация, MIT; в локальном воркере грузится как
+  offline NeMo transducer), модели Parakeet
+  `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8` и
   `sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8` (offline NeMo transducer,
   25 европейских языков, включая русский, автоопределение языка, CC-BY-4.0
   с указанием авторства; ставятся из `/voice/models/`), а также модели
   Whisper `sherpa-onnx-whisper-<variant>` (`tiny`, `base`, `small`, `turbo`;
-  в сайдкаре грузятся через `OfflineRecognizer.from_whisper`);
+  в воркере загружаются как offline Whisper);
 - `tts`: `provider` (`sherpa` | `openai` | `gigaedge`), `url`, `model`, `voice`,
   `sampleRate`, `output` (`hub` | `client` | `none`, по умолчанию `hub`),
-  `apiKey` (по умолчанию `sherpa`, `http://127.0.0.1:8765`,
-  `vits-piper-ru_RU-dmitri-medium`, `dmitri`, `22050`, `output: "hub"`). Для
-  `sherpa` доступны четыре локальных piper-голоса `dmitri`, `irina`, `denis`,
-  `ruslan` (`vits-piper-ru_RU-<voice>-medium`, 22050 Гц); для `gigaedge` —
-  модель `gigaedge-ru`, голоса `ru-giga-f01` (женский) и `ru-giga-m01`
-  (мужской), 24 кГц;
+  `apiKey` (по умолчанию `sherpa`, `url: ""`,
+  `vits-piper-ru_RU-dmitri-medium`, `dmitri`, `22050`, `output: "hub"`).
+  `sherpa` — локальный piper без URL (нужен компонент `piper-phonemize`,
+  см. «Локальный голосовой рантайм»); `gigaedge` — локальный `kesha-engine`
+  без URL, только на `linux-x64`; `openai` — OpenAI-compatible сервис с
+  обязательным `url`. Для `sherpa` доступны четыре локальных piper-голоса
+  `dmitri`, `irina`, `denis`, `ruslan`
+  (`vits-piper-ru_RU-<voice>-medium`, 22050 Гц); для `gigaedge` — модель
+  `gigaedge-ru`, голоса `ru-giga-f01` (женский) и `ru-giga-m01` (мужской),
+  24 кГц;
 - `llm`: `provider` (`openai` | `ollama`), `url`, `model`, `apiKey`,
   `systemPrompt`, `temperature`, `toolsEnabled`, `topP`, `maxTokens`, `numCtx`,
   `keepAlive`, `extraHeaders`, `extraBody` (по умолчанию `openai`,
@@ -585,10 +682,15 @@ interface IVoiceActiveSession {
 Поля `mode`/`TVoiceMode` и режим `gateway` удалены из настроек, каталога
 провайдеров и API.
 
+Формат настроек версионирован: `VOICE_SETTINGS_SCHEMA_VERSION = 2` в
+`shared/voiceSettings.ts`; в хранилище лежит `{ schemaVersion: 2, settings }`.
+При несовпадении версии или старом формате хаб сбрасывает настройки на
+дефолты без миграции и не читает старые поля.
+
 Хранение:
 
 - headless (`src/headless.ts`) — JSON-настройки в `voice.json` в каталоге
-  данных хаба (ключ `voice`);
+  данных хаба (ключ `voice` хранит `{ schemaVersion, settings }`);
 - desktop (`src/main.ts`) — `electron-store` с именем `voice` (ключ `voice`).
 
 REST API (`server/modules/voice/settingsRoutes.ts`, монтируется под
@@ -606,7 +708,8 @@ REST API (`server/modules/voice/settingsRoutes.ts`, монтируется по�
   `hasApiKey`;
 - пустая строка `apiKey` сохраняет текущий ключ, если провайдер не менялся;
 - `apiKey: null` очищает сохранённый ключ;
-- при смене провайдера сохранённый ключ очищается, если новый не передан;
+- при смене провайдера или origin URL сохранённый ключ очищается, если новый
+  не передан;
 - `POST /test` опрашивает провайдеров с общим таймаутом 6 с и возвращает
   `{ results: { asr, tts, llm } }`, где у каждого результат
   `{ ok, message? }`. Тело необязательно: оно может содержать `settings`
@@ -630,6 +733,8 @@ REST API (`server/modules/voice/settingsRoutes.ts`, монтируется по�
 | --- | --- | --- |
 | `POST` | `/api/v1/voice/lab/tts` | синтез текста в WAV |
 | `POST` | `/api/v1/voice/lab/asr` | распознавание PCM в текст |
+| `POST` | `/api/v1/voice/lab/asr/models` | список моделей ASR-провайдера |
+| `POST` | `/api/v1/voice/lab/llm/chat` | пробный запрос к LLM |
 | `POST` | `/api/v1/voice/lab/llm/models` | список моделей LLM-провайдера |
 
 `POST /api/v1/voice/lab/tts` принимает JSON `{ text, provider?, url?, model?,
@@ -641,7 +746,9 @@ voice?, sampleRate?, apiKey? }`:
   игнорируется, сохранённый ключ не затирается);
 - `sampleRate` — число в диапазоне 8000..48000;
 - переданные поля накладываются на сохранённые настройки TTS
-  (`normalizeVoiceSettings`), пустые `url`/`model`/`voice` в итоге дают `400`;
+  (`normalizeVoiceSettings`), пустые `model`/`voice` (и пустой `url` для
+  `openai`) в итоге дают `400`; локальным провайдерам `sherpa`/`gigaedge`
+  URL не требуется;
 - успешный ответ — WAV (`Content-Type: audio/wav`, `Cache-Control: no-store`)
   с заголовком `X-Sample-Rate` (частота из провайдера, иначе из настроек);
 - ошибки: `400` — невалидное тело или пустые обязательные поля, `502` —
@@ -654,9 +761,30 @@ language?, provider?, url?, model?, apiKey? }`:
   больше 10 МБ (`MAX_PCM_BYTES`);
 - `sampleRate` — по умолчанию 16000, допустимо 8000..48000 (округляется);
 - `language` — строка до 64 символов;
-- `provider` — `sherpa` | `openai`; `url`, `model`, `apiKey` — как в TTS;
+- `provider` — `sherpa` | `openai`; `url`, `model`, `apiKey` — как в TTS
+  (для локального `sherpa` URL не требуется, для `openai` пустой `url` даёт
+  `400`);
 - overrides накладываются на сохранённые настройки ASR;
 - ответ — `{ text }`; ошибки `400`/`502`/`504` аналогичны `/tts`.
+
+`POST /api/v1/voice/lab/asr/models` принимает необязательный JSON с overrides
+`{ provider?, url?, model?, apiKey? }`:
+
+- для `sherpa` возвращает модели, найденные локальным воркером в `modelsDir`
+  (`{ models }`), URL не требуется;
+- для `openai` читает `GET {url}/models` (`data[].id`); пустой `url` даёт
+  `400`, ошибки провайдера — `502`/`504`.
+
+`POST /api/v1/voice/lab/llm/chat` принимает `{ messages, llm? }`:
+
+- `messages` — непустой массив до 20 сообщений `{ role: "user" | "assistant",
+  content }`, последнее сообщение — `user`, суммарная длина контента до 20000
+  символов;
+- `llm` — необязательные overrides настроек LLM (валидируются как секция
+  `llm` в `validateVoiceSettingsInput` и накладываются поверх сохранённых);
+- системный prompt берётся из эффективных настроек LLM; ответ — `{ content }`;
+- ошибки: `400` — невалидное тело или пустые `url`/`model`, `502`/`504` —
+  ошибка/таймаут провайдера.
 
 `POST /api/v1/voice/lab/llm/models` принимает необязательный JSON с overrides
 `{ provider?, url?, model?, apiKey?, extraHeaders? }` (пустое тело проверяет
@@ -668,10 +796,11 @@ language?, provider?, url?, model?, apiKey? }`:
 - overrides накладываются на сохранённые настройки LLM через
   `normalizeVoiceSettings`;
 - список берётся у провайдера: `openai` читает `GET {url}/models`
-  (`data[].id`), `ollama` — `GET {url}/api/tags` (`models[].name`);
-- успешный ответ — `{ models: string[] }`; ошибки: `400` — невалидное тело
-  или пустой `url`/не задан URL, `502` — ошибка провайдера или провайдер не
-  поддерживает список моделей, `504` — таймаут провайдера.
+  (`data[].id`), `ollama` — `GET {url}/api/tags` (`models[].name`); для
+  `ollama` дополнительно отдаётся `loaded` (из `GET {url}/api/ps`);
+- успешный ответ — `{ models: string[], loaded?: string[] }`; ошибки: `400` —
+  невалидное тело или пустой `url`/не задан URL, `502` — ошибка провайдера
+  или провайдер не поддерживает список моделей, `504` — таймаут провайдера.
 
 Ограничение размера тела: `createJsonBodyParser` в `server/app/server.ts`
 использует `express.json({ limit: '15mb' })` для путей с префиксом
@@ -708,6 +837,8 @@ BYOL-записи `llm-custom-byol`, `asr-custom-byol`, `tts-custom-byol`.
 - состояние (`acceptedLicenses`, `customModels`, кэш удалённого каталога) —
   `voice-models-state.json` в `dataDirectory` (или
   `~/.local/share/vuesp-voice`), атомарная запись с правами `0600`;
+- компоненты (например, `piper-phonemize`) — `<stateDir>/components`, где
+  `stateDir` — `dataDirectory` хаба, иначе `~/.local/share/vuesp-voice`;
 - URL Ollama — опция/`VUESP_OLLAMA_URL`, настройки LLM или
   `http://127.0.0.1:11434`;
 - лимит загрузки — `VUESP_VOICE_MODEL_MAX_UPLOAD_MB` (по умолчанию 8192 МБ);
@@ -743,7 +874,11 @@ BYOL-записи `llm-custom-byol`, `asr-custom-byol`, `tts-custom-byol`.
   валидирует файлы под `kind`/`engine` и возвращает `409 ALREADY_INSTALLED`
   при повторе;
 - для `gigaedge` менеджер скачивает `kesha-engine` и файлы модели
-  `drakulavich/gigaedge-tts-ru` (pinned revision) в кэш;
+  `drakulavich/gigaedge-tts-ru` (pinned revision) в кэш; GigaEdge доступен
+  только на `linux-x64`: на других платформах установка из каталога,
+  `install-url`, `upload` и `import` возвращают
+  `501 { code: "UNSUPPORTED_PLATFORM" }`, а установленный GigaEdge не
+  обнаруживается;
 - GGUF-файлы для `ollama` сохраняются в `models/llm/<id>/model.gguf` и
   импортируются командой `ollama create`; для `llama.cpp` файл остаётся в
   `modelsDir` (подключение — через OpenAI-compatible сервер на `/voice/llm/`);
@@ -754,6 +889,33 @@ BYOL-записи `llm-custom-byol`, `asr-custom-byol`, `tts-custom-byol`.
 - ошибки ожидаемых сценариев возвращаются JSON с `status`, `error`, `code`
   и деталями (например, `license`); внутренние ошибки — 500 без утечки
   подробностей.
+
+### API компонентов
+
+Роутер `server/modules/voice/componentRoutes.ts` смонтирован в защищённом
+`apiRouter` по пути `/api/v1/voice/components` (та же сессионная авторизация,
+что у `/voice/settings`):
+
+| Метод | Путь | Назначение |
+| --- | --- | --- |
+| `GET` | `/api/v1/voice/components/piper-phonemize` | статус `{ installed, supported, version, platform, path?, license }` |
+| `POST` | `/api/v1/voice/components/piper-phonemize/install` | скачать и установить компонент → тот же статус |
+
+`piper-phonemize-node@1.6.1` — опциональный компонент локального
+piper-синтеза (лицензия GPL-3.0-or-later). В установщик хаба и npm-пакет он не
+входит: скачивается по требованию (~9,4 МБ) с закреплённых URL npm registry с
+проверкой sha512 и распаковывается в
+`<voice-root>/components/piper-phonemize/1.6.1/node_modules/...`, где
+`<voice-root>` — `dataDirectory` хаба, иначе `~/.local/share/vuesp-voice`.
+Устанавливается из UI (блок «Компонент локального синтеза» на странице
+«Голосовой ассистент» → Синтез при провайдере `sherpa`, кнопка «Установить»)
+или автоматически при первом синтезе piper: воркер отвечает
+`component_missing`, клиент `localRuntime.ts` устанавливает компонент и
+повторяет запрос. Ошибки: `501 UNSUPPORTED_PLATFORM` — платформа не
+поддерживается, `502 DOWNLOAD_FAILED`/`INTEGRITY_MISMATCH` — ошибка загрузки
+или проверки sha512, `500 INSTALL_FAILED` — неполный/неустановленный пакет.
+Модели piper/ASR по-прежнему скачиваются из каталога `/voice/models/`
+(`server/modules/voice/modelManager.ts`) и в runtime не входят.
 
 ### Трассировка и отладка
 
@@ -788,7 +950,8 @@ BYOL-записи `llm-custom-byol`, `asr-custom-byol`, `tts-custom-byol`.
   настроек и профиля применяются на лету: хаб присылает свежий `ready` без
   переподключения.
 - `/voice/asr/` (`frontend/pages/voice/asr.vue`) — настройки ASR (провайдер,
-  URL, модель, язык, API-ключ, сохранение) и запись с микрофона → текст в
+  модель, язык, API-ключ, словарь; URL показывается только для `openai`) и
+  запись с микрофона → текст в
   режиме push-to-talk: кнопку удерживают во время речи (pointer или
   Space/Enter), после отпускания запись останавливается и PCM автоматически
   уходит в `POST /api/v1/voice/lab/asr`; максимальная длительность — 60 с с
@@ -798,19 +961,23 @@ BYOL-записи `llm-custom-byol`, `asr-custom-byol`, `tts-custom-byol`.
   тёмной теме и кнопкой копирования с запасным путём через
   `document.execCommand`). Во время записи счётчик секунд показывается
   визуально, а live-region объявляет статус без секунд.
-- `/voice/tts/` (`frontend/pages/voice/tts.vue`) — настройки TTS (провайдер,
-  URL, модель, голос, sampleRate, `output` — `hub`/`client`/`none`,
-  API-ключ, сохранение) и синтез: текст → `POST /api/v1/voice/lab/tts` → WAV,
-  прослушивание через `<audio>` и скачивание (`voice-lab.wav`), с показом
-  частоты, размера и длительности. При смене провайдера форма сама подставляет
-  дефолты модели/голоса/частоты (`sherpa`: `vits-piper-ru_RU-dmitri-medium` /
-  `dmitri` / 22050; `openai`: `tts-1` / `alloy` / 24000; `gigaedge`:
-  `gigaedge-ru` / `ru-giga-f01` / 24000) и при пустом URL для локальных
-  провайдеров — `http://127.0.0.1:8765`. Подсказки голосов зависят от
-  провайдера (`sherpa`: `dmitri`, `irina`, `denis`, `ruslan`; `openai`:
-  `alloy`, `nova`; `gigaedge`: `ru-giga-f01`, `ru-giga-m01`); выбор подсказки
-  модели/голоса синхронизирует второе поле, для `gigaedge` выводится
-  подсказка о голосах и частоте 24 кГц.
+- `/voice/tts/` (`frontend/pages/voice/tts.vue`, панель
+  `frontend/components/voice/VoiceTtsPanel.vue`) — настройки TTS (провайдер,
+  модель, голос, sampleRate, `output` — `hub`/`client`/`none`, API-ключ,
+  сохранение; URL показывается только для `openai`) и синтез: текст →
+  `POST /api/v1/voice/lab/tts` → WAV, прослушивание через `<audio>` и
+  скачивание (`voice-lab.wav`), с показом частоты, размера и длительности.
+  При смене провайдера форма сама подставляет дефолты модели/голоса/частоты
+  (`sherpa`: `vits-piper-ru_RU-dmitri-medium` / `dmitri` / 22050; `openai`:
+  `tts-1` / `alloy` / 24000; `gigaedge`: `gigaedge-ru` / `ru-giga-f01` /
+  24000); у локальных провайдеров URL не требуется и остаётся пустым.
+  Подсказки голосов зависят от провайдера (`sherpa`: `dmitri`, `irina`,
+  `denis`, `ruslan`; `openai`: `alloy`, `nova`; `gigaedge`: `ru-giga-f01`,
+  `ru-giga-m01`); выбор подсказки модели/голоса синхронизирует второе поле,
+  для `gigaedge` выводится подсказка о голосах и частоте 24 кГц. При
+  провайдере `sherpa` показывается блок «Компонент локального синтеза»
+  (`piper-phonemize`): статус, лицензия и кнопка «Установить»
+  (`GET/POST /api/v1/voice/components/piper-phonemize[/install]`).
 - `/voice/llm/` (`frontend/pages/voice/llm.vue`) — настройки LLM (провайдер
   `openai`/`ollama`, URL, модель, temperature, `topP`, `maxTokens`, а для
   `ollama` также `numCtx` и `keepAlive`, API-ключ, systemPrompt,
@@ -877,11 +1044,57 @@ BYOL-записи `llm-custom-byol`, `asr-custom-byol`, `tts-custom-byol`.
 с микрофона на `/voice/` и `/voice/asr/` недоступна (страницы это
 проверяют через `isSecureContext` и показывают подсказку).
 
-## Локальный сайдкар `services/voice-local`
+## Локальный голосовой рантайм
 
-Для работы без внешних сервисов в репозитории есть локальный HTTP-сайдкар
-`services/voice-local/` на `sherpa-onnx` (ASR), `piper-tts` (TTS) и
-`kesha-engine` (GigaEdge TTS). Требуется Python 3.10–3.12.
+Локальные ASR и TTS выполняются в JS/Node внутри хаба, без Python-сайдкара и
+отдельного HTTP-порта:
+
+- клиент `server/modules/voice/localRuntime.ts` держит один ленивый
+  `worker_threads`-воркер `server/modules/voice/voice-worker.cjs` на набор
+  каталогов (`modelsDir`, `componentsDir`, `keshaEngine`, `keshaCache`);
+  запросы идут через `postMessage` (таймаут 60 с, health — 10 с), отмена — по
+  `AbortSignal`, `shutdown()` завершает воркер при остановке хаба;
+- воркер использует `sherpa-onnx-node@2.0.4` (Apache-2.0, нативный addon под
+  платформы, в зависимостях хаба). Поддерживаемые модели:
+  - ASR: streaming zipformer, offline NeMo/GigaAM (`nemo_transducer`),
+    Whisper (`sherpa-onnx-whisper-<variant>`);
+  - TTS: piper (VITS, голоса `dmitri`, `irina`, `denis`, `ruslan`) и
+    GigaEdge через `kesha-engine` (`child_process`, бинарь только
+    `linux-x64`, голоса `ru-giga-f01`/`ru-giga-m01`);
+- модели ASR/piper скачиваются из каталога `/voice/models/`
+  (`server/modules/voice/modelManager.ts`) в `modelsDir` и в runtime не
+  входят; по умолчанию `~/.local/share/vuesp-voice/models` (или
+  `VOICE_MODELS_DIR`); GigaEdge-движок и кэш моделей — в
+  `~/.local/share/vuesp-voice/kesha/kesha-engine` и `kesha-cache`
+  (`VOICE_KESHA_ENGINE`, `VOICE_KESHA_CACHE_DIR`); `GigaEdge` ограничен
+  `linux-x64` (проверка в воркере и `modelManager`);
+- `piper-phonemize-node@1.6.1` — опциональный компонент локального
+  piper-синтеза (GPL-3.0-or-later), не входит в установщик и скачивается по
+  требованию (~9,4 МБ) с pinned URL/sha512 в
+  `<voice-root>/components/piper-phonemize/1.6.1/node_modules/...`
+  (`<voice-root>` — `dataDirectory` хаба или `~/.local/share/vuesp-voice`).
+  Устанавливается из UI (блок «Компонент локального синтеза» в «Голосовой
+  ассистент» → Синтез, кнопка «Установить») или автоустанавливается при
+  первом синтезе piper; API —
+  `GET/POST /api/v1/voice/components/piper-phonemize[/install]`;
+- VAD/Turn (Silero VAD, Smart Turn) из старого сайдкара в MVP не перенесены:
+  оркестратор использует встроенный RMS/`silenceMs` и опциональный
+  `checkTurn` (локальный ASR его не предоставляет);
+- `127.0.0.1:8765` хабом не используется; дефолтные URL локальных
+  провайдеров (`sherpa`, `gigaedge`) пустые, URL обязателен только для
+  `openai`.
+
+## Legacy/dev-инструмент `services/voice-local`
+
+Раздел описывает **legacy/dev-инструмент**: хаб больше не использует
+`services/voice-local`, локальный голос выполняется в JS-воркере хаба (см.
+«Локальный голосовой рантайм»). Python, venv и HTTP-порт `8765` для работы
+хаба не нужны; сам сайдкар в поставку (npm-пакет и desktop-сборку) не входит.
+Инструкции ниже сохранены для автономного запуска и отладки legacy-сайдкара.
+
+Для его автономного запуска требуется Python 3.10–3.12. Сайдкар реализован
+на `sherpa-onnx` (ASR), `piper-tts` (TTS), `kesha-engine` (GigaEdge TTS), а
+также Silero VAD и Smart Turn.
 
 ```bash
 cd services/voice-local
@@ -998,8 +1211,13 @@ ollama pull qwen2.5:7b-instruct
 - модель `qwen2.5:7b-instruct`.
 
 Для внешнего Ollama на другом хосте запустите его с
-`OLLAMA_HOST=0.0.0.0:11434` и укажите IP/порт сервера в URL. Шаблоны формы
-также включают llama.cpp, vLLM, LM Studio, LocalAI и OpenAI (провайдер
+`OLLAMA_HOST=0.0.0.0:11434` и укажите IP/порт сервера в URL (например,
+`http://192.168.11.107:11434` в локальной сети). Через `llm.extraBody` можно
+передать опции Ollama, например `{"options":{"num_thread":4}}`: на хосте с
+8 vCPU (4 физических ядра) это избавляет от переподписки потоков и сокращает
+задержку, а `keepAlive: "-1"` держит модель и кэш промпта прогретыми. Значение
+`num_thread` зависит от ядер хоста (для 2 vCPU использовалось `2`). Шаблоны
+формы также включают llama.cpp, vLLM, LM Studio, LocalAI и OpenAI (провайдер
 `OpenAI-compatible`, URL обычно заканчивается на `/v1`). Ключ, если он нужен,
 задаётся в поле `apiKey`. Кнопка «Загрузить модели» запрашивает список
 моделей у сервера (`POST /api/v1/voice/lab/llm/models`).
@@ -1025,8 +1243,15 @@ ollama pull qwen2.5:7b-instruct
   используйте внешние OpenAI-compatible сервисы.
 - Смена глобальных настроек и профилей применяется на лету: открытые сессии
   получают свежий `ready` без переподключения. Новые локальные ASR/TTS-модели
-  в сайдкаре загружаются лениво, поэтому первый ответ после смены модели может
+  в воркере загружаются лениво, поэтому первый ответ после смены модели может
   быть медленнее.
+- VAD/Turn (Silero VAD, Smart Turn) в MVP не перенесены в локальный
+  JS-рантайм: используется RMS/`silenceMs`, опциональный `checkTurn`
+  локальным ASR не предоставляется.
+- GigaEdge TTS поддерживается только на `linux-x64`; на других платформах
+  установка модели возвращает `501 UNSUPPORTED_PLATFORM`, а синтез недоступен.
+- Компонент `piper-phonemize` не входит в поставку и ставится по требованию
+  (нужен для локального piper-синтеза).
 - Для одного endpoint активна только одна WebSocket-сессия: новое
   подключение закрывает предыдущее.
 - Режим `tts.output: "client"` выполняется только для endpoints с
@@ -1048,7 +1273,8 @@ ollama pull qwen2.5:7b-instruct
 - MCP-эндпоинт `/api/v1/voice/mcp/assist` смонтирован до session guard и
   использует собственный Bearer `VUESP_VOICE_TOKEN`; без токена он отвечает
   `503`, если не задан `VUESP_VOICE_ALLOW_OPEN=1`.
-- Локальный сайдкар `services/voice-local` слушает только loopback
+- Локальный голосовой воркер хаба не открывает сетевых портов. Legacy-сайдкар
+  `services/voice-local` (хабом не используется) слушает только loopback
   (`127.0.0.1:8765`) и не предназначен для публикации в сеть.
 - API ключи провайдеров не возвращаются клиенту (только `hasApiKey`) и
   маскируются в публичном представлении настроек и `defaultSettings` профилей.

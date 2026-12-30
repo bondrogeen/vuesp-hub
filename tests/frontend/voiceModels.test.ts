@@ -18,12 +18,14 @@ import {
   filterModelsByKind,
   groupModelsByKind,
   findInstalledForCatalogEntry,
+  findInstalledVoiceModel,
   findLatestFailedOperation,
   findRunningOperation,
   formatBytes,
   getCatalogModelAction,
   isCatalogModelInstalled,
   operationPercent,
+  parsePiperVoiceModelId,
   resolveVoiceEngineForKind,
   uploadProgressPercent,
   voiceCommercialLabelKey,
@@ -84,6 +86,49 @@ test('engine options are valid per kind and resolve invalid combinations', () =>
   assert.equal(resolveVoiceEngineForKind('tts', 'gigaedge'), 'gigaedge');
   assert.equal(resolveVoiceEngineForKind('llm', 'openai-compatible'), 'ollama');
   assert.equal(resolveVoiceEngineForKind('asr', 'whisper'), 'whisper');
+});
+
+test('parsePiperVoiceModelId extracts known piper voice names only', () => {
+  assert.equal(parsePiperVoiceModelId('vits-piper-ru_RU-dmitri-medium'), 'dmitri');
+  assert.equal(parsePiperVoiceModelId('vits-piper-ru_RU-ruslan-medium'), 'ruslan');
+  assert.equal(parsePiperVoiceModelId(' vits-piper-ru_RU-custom-voice-medium '), 'custom-voice');
+  assert.equal(parsePiperVoiceModelId('sherpa-onnx-whisper-tiny'), null);
+  assert.equal(parsePiperVoiceModelId(''), null);
+});
+
+test('findInstalledVoiceModel matches kind and modelId or id', () => {
+  const installed: IVoiceModelInstalled[] = [
+    {
+      id: 'tts-piper-dmitri',
+      kind: 'tts',
+      engine: 'piper',
+      name: 'Piper RU — dmitri',
+      modelId: 'vits-piper-ru_RU-dmitri-medium',
+      sizeBytes: 1,
+    },
+    {
+      id: 'asr-sherpa-small-ru-int8',
+      kind: 'asr',
+      engine: 'sherpa',
+      name: 'Zipformer',
+      modelId: 'sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16',
+      sizeBytes: 1,
+    },
+  ];
+  assert.equal(
+    findInstalledVoiceModel(installed, 'tts', 'vits-piper-ru_RU-dmitri-medium')?.id,
+    'tts-piper-dmitri',
+  );
+  assert.equal(findInstalledVoiceModel(installed, 'tts', 'tts-piper-dmitri')?.id, 'tts-piper-dmitri');
+  assert.equal(
+    findInstalledVoiceModel(installed, 'tts', 'vits-piper-ru_RU-ruslan-medium'),
+    undefined,
+  );
+  assert.equal(
+    findInstalledVoiceModel(installed, 'asr', 'sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16')?.id,
+    'asr-sherpa-small-ru-int8',
+  );
+  assert.equal(findInstalledVoiceModel(installed, 'asr', 'vits-piper-ru_RU-dmitri-medium'), undefined);
 });
 
 test('filters and groups installed and catalog models by kind tabs', () => {

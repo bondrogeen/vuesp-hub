@@ -1,3 +1,5 @@
+export const VOICE_SETTINGS_SCHEMA_VERSION = 2;
+
 export type TVoiceAsrProvider = 'sherpa' | 'openai';
 export type TVoiceTtsProvider = 'sherpa' | 'openai' | 'gigaedge';
 export type TVoiceLlmProvider = 'openai' | 'ollama';
@@ -10,6 +12,7 @@ export interface IVoiceAsrSettings {
   language: string;
   apiKey: string;
   hasApiKey?: boolean;
+  apiKeyPreview?: string;
   customWords: string;
   replacements: string;
 }
@@ -23,6 +26,7 @@ export interface IVoiceTtsSettings {
   output: TVoiceTtsOutput;
   apiKey: string;
   hasApiKey?: boolean;
+  apiKeyPreview?: string;
 }
 
 export interface IVoiceLlmSettings {
@@ -31,6 +35,7 @@ export interface IVoiceLlmSettings {
   model: string;
   apiKey: string;
   hasApiKey?: boolean;
+  apiKeyPreview?: string;
   systemPrompt: string;
   temperature: number;
   toolsEnabled: boolean;
@@ -72,7 +77,7 @@ export interface IVoiceProviderCatalog {
 export const DEFAULT_VOICE_SETTINGS: IVoiceSettings = {
   asr: {
     provider: 'sherpa',
-    url: 'http://127.0.0.1:8765',
+    url: '',
     model: 'sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16',
     language: 'ru',
     apiKey: '',
@@ -81,7 +86,7 @@ export const DEFAULT_VOICE_SETTINGS: IVoiceSettings = {
   },
   tts: {
     provider: 'sherpa',
-    url: 'http://127.0.0.1:8765',
+    url: '',
     model: 'vits-piper-ru_RU-dmitri-medium',
     voice: 'dmitri',
     sampleRate: 22050,
@@ -116,8 +121,8 @@ export const VOICE_PROVIDER_CATALOG: IVoiceProviderCatalog = {
     providers: [
       {
         value: 'sherpa',
-        label: 'sherpa-onnx (локально)',
-        description: 'Локальный sherpa-onnx сервис',
+        label: 'Локальные модели (в хабе)',
+        description: 'Распознавание работает внутри хаба, внешний сервер не нужен',
         models: [
           'sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16',
           'sherpa-onnx-streaming-zipformer-small-ru-vosk-2025-08-16',
@@ -126,9 +131,9 @@ export const VOICE_PROVIDER_CATALOG: IVoiceProviderCatalog = {
       },
       {
         value: 'openai',
-        label: 'OpenAI-compatible',
-        description: 'OpenAI-compatible /audio/transcriptions',
-        models: ['whisper-1', 'whisper-large-v3-turbo'],
+        label: 'Сетевой сервер (OpenAI-compatible)',
+        description: '',
+        models: [],
       },
     ],
   },
@@ -136,8 +141,8 @@ export const VOICE_PROVIDER_CATALOG: IVoiceProviderCatalog = {
     providers: [
       {
         value: 'sherpa',
-        label: 'sherpa-onnx VITS (локально)',
-        description: 'Локальный sherpa-onnx VITS',
+        label: 'Локальные голоса (piper в хабе)',
+        description: '',
         models: [
           'vits-piper-ru_RU-dmitri-medium',
           'vits-piper-ru_RU-irina-medium',
@@ -147,14 +152,14 @@ export const VOICE_PROVIDER_CATALOG: IVoiceProviderCatalog = {
       },
       {
         value: 'openai',
-        label: 'OpenAI-compatible',
-        description: 'OpenAI-compatible /audio/speech',
-        models: ['tts-1', 'tts-1-hd'],
+        label: 'Сетевой сервер (OpenAI-compatible)',
+        description: '',
+        models: [],
       },
       {
         value: 'gigaedge',
-        label: 'GigaEdge (локально)',
-        description: 'GigaEdge TTS через kesha-engine, 24 кГц',
+        label: 'Локальный GigaEdge (в хабе)',
+        description: '',
         models: ['gigaedge-ru'],
       },
     ],
@@ -163,15 +168,15 @@ export const VOICE_PROVIDER_CATALOG: IVoiceProviderCatalog = {
     providers: [
       {
         value: 'openai',
-        label: 'OpenAI-compatible',
-        description: 'OpenAI-compatible /chat/completions: llama.cpp, vLLM, LM Studio или облако',
-        models: ['qwen2.5:7b-instruct', 'qwen3:8b', 'llama3.1:8b', 'mistral:7b', 'gpt-4o-mini'],
+        label: 'Сетевой сервер (OpenAI-compatible)',
+        description: '',
+        models: [],
       },
       {
         value: 'ollama',
-        label: 'Ollama',
-        description: 'Нативный API Ollama: /api/chat и /api/tags',
-        models: ['qwen2.5:7b-instruct', 'qwen3:8b', 'llama3.1:8b', 'mistral:7b', 'gemma2:9b'],
+        label: 'Ollama (API)',
+        description: '',
+        models: ['qwen2.5:1.5b-instruct', 'qwen2.5:7b-instruct', 'llama3.2:3b'],
       },
     ],
   },
@@ -222,6 +227,15 @@ export const parseHeaderObject = (raw: string): THeaderObjectParseResult => {
 
 const readString = (value: unknown, fallback: string): string =>
   typeof value === 'string' ? value.trim() : fallback;
+
+export const urlOrigin = (value: string): string => {
+  const trimmed = value.trim();
+  try {
+    return new URL(trimmed).origin;
+  } catch {
+    return trimmed.replace(/\/+$/, '');
+  }
+};
 
 const readDictionary = (value: unknown, fallback: string): string => {
   if (typeof value !== 'string') return fallback;
@@ -277,17 +291,17 @@ const readEnum = <T extends string>(value: unknown, allowed: readonly T[], fallb
 const resolveApiKey = (
   input: Record<string, unknown>,
   baseKey: string,
-  isProviderChanged: boolean,
+  isProviderOrOriginChanged: boolean,
 ): string => {
   const value = input.apiKey;
   if (value === null) return '';
   if (typeof value === 'string') {
     const trimmed = value.trim();
     if (trimmed) return trimmed;
-    // An empty string means "keep the saved key" only while the provider is the same.
-    return isProviderChanged ? '' : baseKey;
+    // An empty string means "keep the saved key" only while provider and origin are the same.
+    return isProviderOrOriginChanged ? '' : baseKey;
   }
-  return isProviderChanged ? '' : baseKey;
+  return isProviderOrOriginChanged ? '' : baseKey;
 };
 
 export const validateVoiceSettingsInput = (input: unknown): string | undefined => {
@@ -365,9 +379,10 @@ export const validateVoiceSettingsInput = (input: unknown): string | undefined =
 };
 
 /**
- * Merges arbitrary JSON input with the base settings. Provider switches clear
- * a saved API key unless a new key is explicitly supplied; `null` always
- * clears the key. `hasApiKey` is never carried into the persisted result.
+ * Merges arbitrary JSON input with the base settings. Provider switches or
+ * endpoint origin changes clear a saved API key unless a new key is explicitly
+ * supplied; `null` always clears the key. `hasApiKey` is never carried into
+ * the persisted result.
  */
 export const normalizeVoiceSettings = (
   input: unknown,
@@ -382,30 +397,47 @@ export const normalizeVoiceSettings = (
   const asrProvider = readEnum(rawAsr.provider, ASR_PROVIDERS, base.asr.provider);
   const ttsProvider = readEnum(rawTts.provider, VOICE_TTS_PROVIDERS, base.tts.provider);
   const llmProvider = readEnum(rawLlm.provider, LLM_PROVIDERS, base.llm.provider);
+  const asrUrl = asrProvider === 'sherpa' ? '' : readString(rawAsr.url, base.asr.url);
+  const ttsUrl = ttsProvider === 'sherpa' || ttsProvider === 'gigaedge'
+    ? ''
+    : readString(rawTts.url, base.tts.url);
+  const llmUrl = readString(rawLlm.url, base.llm.url);
 
   const asr: IVoiceAsrSettings = {
     provider: asrProvider,
-    url: readString(rawAsr.url, base.asr.url),
+    url: asrUrl,
     model: readString(rawAsr.model, base.asr.model),
     language: readString(rawAsr.language, base.asr.language),
-    apiKey: resolveApiKey(rawAsr, base.asr.apiKey, asrProvider !== base.asr.provider),
+    apiKey: resolveApiKey(
+      rawAsr,
+      base.asr.apiKey,
+      asrProvider !== base.asr.provider || urlOrigin(asrUrl) !== urlOrigin(base.asr.url),
+    ),
     customWords: readDictionary(rawAsr.customWords, base.asr.customWords),
     replacements: readDictionary(rawAsr.replacements, base.asr.replacements),
   };
   const tts: IVoiceTtsSettings = {
     provider: ttsProvider,
-    url: readString(rawTts.url, base.tts.url),
+    url: ttsUrl,
     model: readString(rawTts.model, base.tts.model),
     voice: readString(rawTts.voice, base.tts.voice),
     sampleRate: Math.round(readNumber(rawTts.sampleRate, base.tts.sampleRate, 8000, 48000)),
     output: readEnum(rawTts.output, VOICE_TTS_OUTPUTS, base.tts.output),
-    apiKey: resolveApiKey(rawTts, base.tts.apiKey, ttsProvider !== base.tts.provider),
+    apiKey: resolveApiKey(
+      rawTts,
+      base.tts.apiKey,
+      ttsProvider !== base.tts.provider || urlOrigin(ttsUrl) !== urlOrigin(base.tts.url),
+    ),
   };
   const llm: IVoiceLlmSettings = {
     provider: llmProvider,
-    url: readString(rawLlm.url, base.llm.url),
+    url: llmUrl,
     model: readString(rawLlm.model, base.llm.model),
-    apiKey: resolveApiKey(rawLlm, base.llm.apiKey, llmProvider !== base.llm.provider),
+    apiKey: resolveApiKey(
+      rawLlm,
+      base.llm.apiKey,
+      llmProvider !== base.llm.provider || urlOrigin(llmUrl) !== urlOrigin(base.llm.url),
+    ),
     systemPrompt: readString(rawLlm.systemPrompt, base.llm.systemPrompt),
     temperature: readNumber(rawLlm.temperature, base.llm.temperature, 0, 2),
     toolsEnabled: readBoolean(rawLlm.toolsEnabled, base.llm.toolsEnabled),
@@ -438,6 +470,12 @@ export const normalizeVoiceSettings = (
   };
 };
 
+export const maskApiKey = (value: string): string => {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  return `${trimmed.slice(0, 5)}${'*'.repeat(Math.max(0, trimmed.length - 5))}`;
+};
+
 export const toPublicVoiceSettings = (settings: IVoiceSettings): IVoiceSettings => ({
   asr: {
     provider: settings.asr.provider,
@@ -446,6 +484,7 @@ export const toPublicVoiceSettings = (settings: IVoiceSettings): IVoiceSettings 
     language: settings.asr.language,
     apiKey: '',
     hasApiKey: Boolean(settings.asr.apiKey),
+    apiKeyPreview: maskApiKey(settings.asr.apiKey),
     customWords: settings.asr.customWords,
     replacements: settings.asr.replacements,
   },
@@ -458,6 +497,7 @@ export const toPublicVoiceSettings = (settings: IVoiceSettings): IVoiceSettings 
     output: settings.tts.output,
     apiKey: '',
     hasApiKey: Boolean(settings.tts.apiKey),
+    apiKeyPreview: maskApiKey(settings.tts.apiKey),
   },
   llm: {
     provider: settings.llm.provider,
@@ -465,6 +505,7 @@ export const toPublicVoiceSettings = (settings: IVoiceSettings): IVoiceSettings 
     model: settings.llm.model,
     apiKey: '',
     hasApiKey: Boolean(settings.llm.apiKey),
+    apiKeyPreview: maskApiKey(settings.llm.apiKey),
     systemPrompt: settings.llm.systemPrompt,
     temperature: settings.llm.temperature,
     toolsEnabled: settings.llm.toolsEnabled,

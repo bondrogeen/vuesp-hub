@@ -5,7 +5,20 @@ import type { IActionResult } from '@core/application/actionService.ts';
 import type { IEntity, IGetChannel, ISetChannel } from '@core/application/objectRegistry.ts';
 import { CONTEXT_HEAD, CONTEXT_URI } from '@server/modules/voice/context.ts';
 import { mapSnapshotToEntities, type IHaEntity, type IVoiceSnapshot } from '@server/modules/voice/mapping.ts';
-import { handleMcpMessage, READ_TOOL, TOOLS, type IMcpDeps } from '@server/modules/voice/mcp.ts';
+import {
+  callVoiceTool,
+  filterTargets,
+  handleMcpMessage,
+  isBroadcastUtterance,
+  isEntityMentionedInText,
+  isTextMentionedInText,
+  listVoiceTools,
+  normalizeMatchText,
+  READ_TOOL,
+  resolveNameFilter,
+  TOOLS,
+  type IMcpDeps,
+} from '@server/modules/voice/mcp.ts';
 
 const read = (value: unknown, display?: unknown): IGetChannel => ({
   value,
@@ -181,6 +194,22 @@ const createDeps = (entities: IHaEntity[] = buildEntities()) => {
   };
 };
 
+const createFailingDeps = (entities: IHaEntity[], failures: Record<string, string>) => {
+  const calls: IExecuteCall[] = [];
+  const deps: IMcpDeps = {
+    loadEntities: async () => entities,
+    execute: async (input) => {
+      calls.push({ deviceId: input.deviceId, entityKey: input.entityKey, value: input.value });
+      const failure = failures[input.entityKey];
+      if (failure !== undefined) {
+        return { status: 'failed', pending: false, error: { message: failure } };
+      }
+      return { status: 'accepted', pending: false };
+    },
+  };
+  return { deps, calls };
+};
+
 const rpc = async (
   message: Record<string, unknown>,
   context = createDeps(),
@@ -196,6 +225,492 @@ const callTool = async (
   const result = (response.body as { result: { content: Array<{ text: string }>; isError: boolean } }).result;
   return { ...result, text: result.content[0]!.text };
 };
+
+const haEntity = (
+  overrides: Partial<IHaEntity> & Pick<IHaEntity, 'id' | 'name' | 'domain' | 'area'>,
+): IHaEntity => ({
+  objectId: overrides.id,
+  deviceId: 'dev-1',
+  sourceKey: overrides.id,
+  state: 'off',
+  attributes: {},
+  ...overrides,
+});
+
+const homeEntities = (): IHaEntity[] => [
+  haEntity({ id: 'light.hall', name: 'Свет', domain: 'light', area: 'Зал' }),
+  haEntity({ id: 'light.kitchen', name: 'Свет на кухне', domain: 'light', area: 'Кухня' }),
+  haEntity({
+    id: 'light.chandelier',
+    name: 'Потолочный светильник',
+    domain: 'light',
+    area: 'Гостиная',
+    attributes: { aliases: ['Люстра'] },
+  }),
+  haEntity({ id: 'sensor.hall', name: 'Температура', domain: 'sensor', area: 'Зал', state: '22' }),
+  haEntity({ id: 'switch.socket', name: 'Розетка', domain: 'switch', area: 'Кухня' }),
+  haEntity({ id: 'switch.bedroom', name: 'Розетка спальни', domain: 'switch', area: 'Спальня' }),
+];
+
+test('filterTargets normalizes homoglyphs, Russian endings and token matching', () => {
+  const entities = homeEntities();
+
+  assert.deepEqual(filterTargets(entities, { area: 'Zал' }).map(item => item.id), ['light.hall', 'sensor.hall']);
+  assert.deepEqual(filterTargets(entities, { area: 'зале' }).map(item => item.id), ['light.hall', 'sensor.hall']);
+  assert.deepEqual(filterTargets(entities, { name: 'Cвет' }).map(item => item.id), ['light.hall']);
+  assert.deepEqual(filterTargets(entities, { name: 'свет' }).map(item => item.id), ['light.hall']);
+  assert.deepEqual(filterTargets(entities, { name: 'свет на кух' }).map(item => item.id), ['light.kitchen']);
+
+  // Exact name wins over partial matches for the same query.
+  assert.deepEqual(filterTargets(entities, { name: 'Розетка' }).map(item => item.id), ['switch.socket']);
+
+  // Aliases participate in name matching.
+  assert.deepEqual(filterTargets(entities, { name: 'люстра' }).map(item => item.id), ['light.chandelier']);
+  assert.deepEqual(filterTargets(entities, { name: 'люстрой' }).map(item => item.id), ['light.chandelier']);
+});
+
+test('filterTargets returns all entities for empty filters and preserves Latin names', () => {
+  const entities = [
+    ...homeEntities(),
+    haEntity({ id: 'light.latin', name: 'Light', domain: 'light', area: 'Hall' }),
+  ];
+
+  assert.deepEqual(filterTargets(entities, {}).map(item => item.id), entities.map(item => item.id));
+  assert.deepEqual(
+    filterTargets(entities, { name: '', area: '' }).map(item => item.id),
+    entities.map(item => item.id),
+  );
+  assert.deepEqual(
+    filterTargets(entities, { name: '   ' }).map(item => item.id),
+    entities.map(item => item.id),
+  );
+
+  const matched = filterTargets(entities, { name: 'Light' });
+  assert.deepEqual(matched.map(item => item.id), ['light.latin']);
+  assert.equal(matched[0]?.name, 'Light');
+});
+
+test('resolveNameFilter strips wildcard prefixes and generic target tokens', () => {
+  assert.equal(resolveNameFilter('all'), '');
+  assert.equal(resolveNameFilter('все'), '');
+  assert.equal(resolveNameFilter('всё'), '');
+  assert.equal(resolveNameFilter('  все  '), '');
+  assert.equal(resolveNameFilter('все реле'), 'реле');
+  assert.equal(resolveNameFilter('все все Реле 2'), 'Реле 2');
+  assert.equal(resolveNameFilter('все устройства'), '');
+  assert.equal(resolveNameFilter('все устройство'), '');
+  assert.equal(resolveNameFilter('все приборы'), '');
+  assert.equal(resolveNameFilter('все девайсы'), '');
+  assert.equal(resolveNameFilter('Свет на кухне'), 'Свет на кухне');
+  assert.equal(resolveNameFilter('  Реле 2 '), 'Реле 2');
+  assert.equal(resolveNameFilter(''), '');
+  assert.equal(resolveNameFilter(undefined), '');
+});
+
+test('isEntityMentionedInText detects entity name, area and alias mentions', () => {
+  const hallLight = haEntity({ id: 'light.hall', name: 'Свет', domain: 'light', area: 'Зал' });
+  const relay = haEntity({ id: 'switch.relay2', name: 'Реле 2', domain: 'switch', area: '' });
+  const chandelier = haEntity({
+    id: 'light.chandelier',
+    name: 'Потолочный светильник',
+    domain: 'light',
+    area: 'Гостиная',
+    attributes: { aliases: ['Люстра'] },
+  });
+
+  assert.equal(isEntityMentionedInText(hallLight, 'включи свет в зале'), true);
+  assert.equal(isEntityMentionedInText(hallLight, 'зале'), true);
+  assert.equal(isEntityMentionedInText(relay, 'реле шесть'), true);
+  assert.equal(isEntityMentionedInText(chandelier, 'включи люстру'), true);
+  assert.equal(isEntityMentionedInText(relay, 'жалюзи'), false);
+  assert.equal(isEntityMentionedInText(hallLight, 'закрой жалюзи'), false);
+});
+
+test('isTextMentionedInText detects needle tokens in the utterance', () => {
+  assert.equal(isTextMentionedInText('Зал', 'включи свет в зале'), true);
+  assert.equal(isTextMentionedInText('Реле 2', 'выключи реле'), true);
+  assert.equal(isTextMentionedInText('6', 'реле 6'), true);
+  assert.equal(isTextMentionedInText('Спальня', 'включи свет в зале'), false);
+  assert.equal(isTextMentionedInText('6', 'реле шесть'), false);
+});
+
+test('isBroadcastUtterance detects broadcast and generic device phrases', () => {
+  assert.equal(isBroadcastUtterance('выключи всё'), true);
+  assert.equal(isBroadcastUtterance('все устройства'), true);
+  assert.equal(isBroadcastUtterance('включи все реле'), true);
+  assert.equal(isBroadcastUtterance('включи свет в зале'), false);
+  assert.equal(isBroadcastUtterance('закрой жалюзи'), false);
+  assert.equal(isBroadcastUtterance('выключи реле 2'), false);
+});
+
+test('filterTargets matches a wildcard-prefixed name against grouped entities', () => {
+  const entities = [
+    ...[2, 3, 4, 5, 6].map(index => haEntity({
+      id: `switch.relay${index}`,
+      name: `Реле ${index}`,
+      domain: 'switch',
+      area: '',
+    })),
+    haEntity({ id: 'light.hall', name: 'Свет', domain: 'light', area: 'Зал' }),
+  ];
+
+  assert.deepEqual(
+    filterTargets(entities, { name: 'все реле' }).map(item => item.id),
+    ['switch.relay2', 'switch.relay3', 'switch.relay4', 'switch.relay5', 'switch.relay6'],
+  );
+  assert.deepEqual(
+    filterTargets(entities, { name: 'все устройства' }).map(item => item.id),
+    entities.map(item => item.id),
+  );
+  assert.deepEqual(
+    filterTargets(entities, { name: 'Rеле' }).map(item => item.id),
+    ['switch.relay2', 'switch.relay3', 'switch.relay4', 'switch.relay5', 'switch.relay6'],
+  );
+});
+
+test('filterTargets matches relay token aliases to relay entities', () => {
+  const entities = [
+    ...[2, 3, 4, 5, 6].map(index => haEntity({
+      id: `switch.relay${index}`,
+      name: `Реле ${index}`,
+      domain: 'switch',
+      area: '',
+    })),
+    haEntity({ id: 'light.hall', name: 'Свет', domain: 'light', area: 'Зал' }),
+  ];
+  const relayIds = [
+    'switch.relay2',
+    'switch.relay3',
+    'switch.relay4',
+    'switch.relay5',
+    'switch.relay6',
+  ];
+
+  for (const alias of ['роли', 'равно', 'сероле', 'Rоле']) {
+    assert.equal(normalizeMatchText(alias), 'реле', alias);
+    assert.deepEqual(
+      filterTargets(entities, { name: alias }).map(item => item.id),
+      relayIds,
+      alias,
+    );
+  }
+});
+
+test('callTool turn_off with a generic wildcard skips non-actuatable entities', async () => {
+  const entities = [
+    haEntity({
+      id: 'light.hall',
+      name: 'Свет',
+      domain: 'light',
+      area: 'Зал',
+      write: { deviceId: 'dev-1', entityKey: 'light.hall', kind: 'bool' },
+    }),
+    haEntity({
+      id: 'switch.relay',
+      name: 'Реле',
+      domain: 'switch',
+      area: 'Зал',
+      write: { deviceId: 'dev-1', entityKey: 'switch.relay', kind: 'bool' },
+    }),
+    haEntity({
+      id: 'cover.shade',
+      name: 'Штора',
+      domain: 'cover',
+      area: 'Зал',
+      position: {
+        deviceId: 'dev-1',
+        entityKey: 'cover.position',
+        kind: 'number',
+        min: 0,
+        max: 100,
+        step: 1,
+      },
+    }),
+    haEntity({
+      id: 'valve',
+      name: 'Клапан',
+      domain: 'valve',
+      area: 'Зал',
+      write: {
+        deviceId: 'dev-1',
+        entityKey: 'valve',
+        kind: 'enum',
+        openValue: 'open',
+        closeValue: 'close',
+      },
+    }),
+    haEntity({
+      id: 'sensor.battery',
+      name: 'Батарея',
+      domain: 'sensor',
+      area: 'Зал',
+      state: '80',
+    }),
+  ];
+  const context = createDeps(entities);
+
+  const result = await callVoiceTool('intent__HassTurnOff', { name: 'все устройства' }, context.deps);
+  assert.match(result, /action_done/);
+  assert.deepEqual(context.calls, [
+    { deviceId: 'dev-1', entityKey: 'light.hall', value: false },
+    { deviceId: 'dev-1', entityKey: 'switch.relay', value: false },
+    { deviceId: 'dev-1', entityKey: 'cover.position', value: 0 },
+    { deviceId: 'dev-1', entityKey: 'valve', value: 'close' },
+  ]);
+});
+
+test('callTool filters an explicit mixed-name match down to actuatable entities', async () => {
+  const entities = [
+    haEntity({
+      id: 'sensor.vuesp',
+      name: 'vuesp 8266',
+      domain: 'sensor',
+      area: 'Зал',
+      state: '1',
+    }),
+    haEntity({
+      id: 'light.vuesp',
+      name: 'vuesp 8266',
+      domain: 'light',
+      area: 'Зал',
+      write: { deviceId: 'dev-1', entityKey: 'light.vuesp', kind: 'bool' },
+    }),
+  ];
+
+  for (const [tool, expected] of [
+    ['intent__HassTurnOn', true],
+    ['intent__HassTurnOff', false],
+  ] as const) {
+    const context = createDeps(entities);
+    const result = await callVoiceTool(tool, { name: 'vuesp 8266' }, context.deps);
+    assert.match(result, /action_done/, tool);
+    assert.deepEqual(context.calls, [
+      { deviceId: 'dev-1', entityKey: 'light.vuesp', value: expected },
+    ], tool);
+  }
+});
+
+test('callTool tolerates partial failures across multiple turn targets', async () => {
+  const entities = [
+    haEntity({
+      id: 'switch.relay1',
+      name: 'Реле',
+      domain: 'switch',
+      area: 'Зал',
+      write: { deviceId: 'dev-1', entityKey: 'switch.relay1', kind: 'bool' },
+    }),
+    haEntity({
+      id: 'switch.relay2',
+      name: 'Реле',
+      domain: 'switch',
+      area: 'Кухня',
+      write: { deviceId: 'dev-1', entityKey: 'switch.relay2', kind: 'bool' },
+    }),
+  ];
+  const context = createFailingDeps(entities, { 'switch.relay2': 'offline' });
+
+  const result = await callVoiceTool('intent__HassTurnOff', { name: 'Реле' }, context.deps);
+  assert.deepEqual(JSON.parse(result), {
+    speech: {},
+    response_type: 'action_done',
+    data: {
+      success: [{ name: 'Реле', type: 'entity', id: 'switch.relay1' }],
+      failed: [{ name: 'Реле', type: 'entity', id: 'switch.relay2' }],
+    },
+  });
+  assert.deepEqual(context.calls, [
+    { deviceId: 'dev-1', entityKey: 'switch.relay1', value: false },
+    { deviceId: 'dev-1', entityKey: 'switch.relay2', value: false },
+  ]);
+});
+
+test('callTool still throws on single explicit failure and all-target failures', async () => {
+  const single = [
+    haEntity({
+      id: 'switch.socket',
+      name: 'Розетка',
+      domain: 'switch',
+      area: 'Зал',
+      write: { deviceId: 'dev-1', entityKey: 'switch.socket', kind: 'bool' },
+    }),
+  ];
+  const singleContext = createFailingDeps(single, { 'switch.socket': 'boom' });
+  await assert.rejects(
+    callVoiceTool('intent__HassTurnOn', { name: 'Розетка' }, singleContext.deps),
+    /Розетка: boom/,
+  );
+  assert.equal(singleContext.calls.length, 1);
+
+  const multi = [
+    haEntity({
+      id: 'switch.relay1',
+      name: 'Реле',
+      domain: 'switch',
+      area: 'Зал',
+      write: { deviceId: 'dev-1', entityKey: 'switch.relay1', kind: 'bool' },
+    }),
+    haEntity({
+      id: 'switch.relay2',
+      name: 'Реле',
+      domain: 'switch',
+      area: 'Кухня',
+      write: { deviceId: 'dev-1', entityKey: 'switch.relay2', kind: 'bool' },
+    }),
+  ];
+  const multiContext = createFailingDeps(multi, {
+    'switch.relay1': 'first boom',
+    'switch.relay2': 'second boom',
+  });
+  await assert.rejects(
+    callVoiceTool('intent__HassTurnOn', { name: 'Реле' }, multiContext.deps),
+    /Реле: first boom/,
+  );
+  assert.deepEqual(multiContext.calls, [
+    { deviceId: 'dev-1', entityKey: 'switch.relay1', value: true },
+    { deviceId: 'dev-1', entityKey: 'switch.relay2', value: true },
+  ]);
+});
+
+test('callTool keeps explicit sensor errors and disables prefilter for explicit domains', async () => {
+  const entities = [
+    haEntity({ id: 'sensor.battery', name: 'Батарея', domain: 'sensor', area: 'Зал', state: '80' }),
+    haEntity({ id: 'light.readonly', name: 'Свет', domain: 'light', area: 'Зал' }),
+  ];
+
+  const explicit = createDeps(entities);
+  await assert.rejects(
+    callVoiceTool('intent__HassTurnOn', { name: 'Батарея' }, explicit.deps),
+    /HassTurnOn does not apply to Батарея/,
+  );
+  assert.equal(explicit.calls.length, 0);
+
+  const explicitDomain = createDeps(entities);
+  await assert.rejects(
+    callVoiceTool('intent__HassTurnOn', { name: 'все', domain: ['light'] }, explicitDomain.deps),
+    /HassTurnOn does not apply to Свет/,
+  );
+  assert.equal(explicitDomain.calls.length, 0);
+});
+
+test('filterTargets supports wildcards and best-tier precedence', () => {
+  const entities = homeEntities();
+
+  assert.deepEqual(
+    filterTargets(entities, { name: 'all', area: 'Зал', domain: ['light'] }).map(item => item.id),
+    ['light.hall'],
+  );
+  assert.deepEqual(
+    filterTargets(entities, { name: 'все', area: 'все', domain: 'all' }).map(item => item.id),
+    entities.map(item => item.id),
+  );
+  // Name is authoritative: exact Свет wins over the partial Свет на кухне,
+  // and an unmatched area falls back to the name+domain matches.
+  assert.deepEqual(
+    filterTargets(entities, { name: 'Свет', area: 'Кухня', domain: ['light'] }).map(item => item.id),
+    ['light.hall'],
+  );
+});
+
+test('filterTargets makes name authoritative with domain and area narrowing', () => {
+  const entities = [
+    haEntity({ id: 'light.hall', name: 'Свет', domain: 'light', area: 'Зал' }),
+    haEntity({ id: 'light.kitchen', name: 'Свет', domain: 'light', area: 'Кухня' }),
+    haEntity({ id: 'switch.relay2', name: 'Реле 2', domain: 'switch', area: '' }),
+    haEntity({ id: 'sensor.hall', name: 'Температура', domain: 'sensor', area: 'Зал' }),
+  ];
+
+  assert.deepEqual(
+    filterTargets(entities, { name: 'Свет', area: 'Кухня', domain: ['light'] }).map(item => item.id),
+    ['light.kitchen'],
+  );
+  assert.deepEqual(
+    filterTargets(entities, { name: 'Свет', area: 'Зал' }).map(item => item.id),
+    ['light.hall'],
+  );
+  assert.deepEqual(
+    filterTargets(entities, { name: 'Свет', area: 'Спальня' }).map(item => item.id),
+    ['light.hall', 'light.kitchen'],
+  );
+  assert.deepEqual(filterTargets(entities, { name: 'Свет', domain: ['switch'] }), []);
+  assert.deepEqual(
+    filterTargets(entities, { name: 'Реле 2', area: 'Зал' }).map(item => item.id),
+    ['switch.relay2'],
+  );
+
+  // Without a name, area and domain filters keep their existing behavior.
+  assert.deepEqual(
+    filterTargets(entities, { area: 'Зал', domain: ['light'] }).map(item => item.id),
+    ['light.hall'],
+  );
+  assert.deepEqual(
+    filterTargets(entities, { area: 'зал', domain: ['sensor'] }).map(item => item.id),
+    ['sensor.hall'],
+  );
+});
+
+test('callVoiceTool treats a domain-token name as a domain filter fallback', async () => {
+  const entities = [
+    haEntity({
+      id: 'light.hall',
+      name: 'Свет',
+      domain: 'light',
+      area: 'Зал',
+      write: { deviceId: 'dev-1', entityKey: 'light.hall', kind: 'bool' },
+    }),
+    haEntity({
+      id: 'switch.hall',
+      name: 'Розетка',
+      domain: 'switch',
+      area: 'Зал',
+      write: { deviceId: 'dev-1', entityKey: 'switch.hall', kind: 'bool' },
+    }),
+    haEntity({
+      id: 'light.kitchen',
+      name: 'Свет кухни',
+      domain: 'light',
+      area: 'Кухня',
+      write: { deviceId: 'dev-1', entityKey: 'light.kitchen', kind: 'bool' },
+    }),
+  ];
+  const context = createDeps(entities);
+
+  const result = await callVoiceTool('intent__HassTurnOn', { name: 'light', area: 'Зал' }, context.deps);
+  assert.match(result, /action_done/);
+  assert.deepEqual(context.calls, [
+    { deviceId: 'dev-1', entityKey: 'light.hall', value: true },
+  ]);
+});
+
+test('listVoiceTools filters tool definitions by available domains', () => {
+  assert.deepEqual(listVoiceTools().map(tool => tool.name), Object.keys(TOOLS));
+
+  const lightTools = listVoiceTools({ domains: ['light'] }).map(tool => tool.name);
+  assert.deepEqual(lightTools, [
+    READ_TOOL,
+    'intent__HassTurnOn',
+    'intent__HassTurnOff',
+    'light__HassLightSet',
+  ]);
+
+  const coverTools = listVoiceTools({ domains: ['cover'] }).map(tool => tool.name);
+  assert.ok(coverTools.includes('intent__HassSetPosition'));
+  assert.ok(coverTools.includes('intent__HassStopMoving'));
+  assert.equal(
+    coverTools.some(name => name.startsWith('vacuum__') || name.startsWith('climate__') || name.startsWith('media_player__') || name === 'light__HassLightSet'),
+    false,
+  );
+
+  assert.deepEqual(listVoiceTools({ domains: [] }).map(tool => tool.name), [READ_TOOL]);
+  assert.deepEqual(listVoiceTools({ domains: ['unknown'] }).map(tool => tool.name), [READ_TOOL]);
+  assert.deepEqual(listVoiceTools({ domains: [' LIGHT ', 'vacuum'] }).map(tool => tool.name), [
+    READ_TOOL,
+    'intent__HassTurnOn',
+    'intent__HassTurnOff',
+    'light__HassLightSet',
+    'vacuum__HassVacuumStart',
+    'vacuum__HassVacuumReturnToBase',
+  ]);
+});
 
 test('handles MCP lifecycle methods, notifications and unknown methods', async () => {
   const context = createDeps();

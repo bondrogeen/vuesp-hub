@@ -4,14 +4,14 @@
       <VTextField v-model="name" v-bind="nameAttrs" :label="t('devices.form.name')" />
 
       <template v-if="!isPhone">
-        <VTextField :model-value="kindLabel" :label="t('devices.form.kind')" disabled />
+        <VTextField :model-value="kindLabel" :label="t('devices.form.kind')" disabled hide-message />
 
         <VTextField v-model="username" v-bind="usernameAttrs" :label="t('devices.form.login')" />
 
         <VTextField v-model="password" v-bind="passwordAttrs" :label="t('devices.form.password')" />
       </template>
 
-      <VTextField v-model="deviceId" :label="t('devices.form.deviceId')" disabled />
+      <VTextField v-model="deviceId" :label="t('devices.form.deviceId')" disabled hide-message />
 
       <VButton color="blue" :disabled="!isValid" @click="onAdd">{{ t('devices.form.add') }}</VButton>
     </form>

@@ -12,6 +12,7 @@ const copyRunners = {
   closeBundle() {
     copyFileSync('server/module-host/module-runner.cjs', '.vite/build/module-runner.cjs');
     copyFileSync('server/modules/scripts/script-runner.cjs', '.vite/build/script-runner.cjs');
+    copyFileSync('server/modules/voice/voice-worker.cjs', '.vite/build/voice-worker.cjs');
   },
 };
 

@@ -101,6 +101,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/builder/': RouteRecordInfo<
+      '/builder/',
+      '/builder',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/cloud': RouteRecordInfo<
       '/cloud',
       '/cloud',
@@ -343,6 +350,14 @@ declare module 'vue-router/auto-routes' {
     'frontend/pages/auth/two-step-verification.vue': {
       routes:
         | '/auth/two-step-verification'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'frontend/pages/builder/index.vue': {
+      routes:
+        | '/builder/'
       views:
         | never
       pathParamNames:

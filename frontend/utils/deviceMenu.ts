@@ -28,21 +28,8 @@ export const createDeviceMenu = (t: Translate): IMenuType[] => [
     key: 'services',
     title: t('common.menuGroups.services'),
     items: [
-      {
-        name: t('common.modbus'),
-        icon: 'script',
-        path: '/modbus/',
-      },
-      {
-        name: t('system.title'),
-        icon: 'gauge',
-        path: '/system/',
-      },
-      {
-        name: t('common.cloud'),
-        icon: 'settings',
-        path: '/cloud/',
-      },
+      // Временно скрыты из навигации (страницы доступны по прямому URL):
+      // /modbus/ (common.modbus, script), /system/ (system.title, gauge), /cloud/ (common.cloud, settings)
       {
         name: t('common.dashboardPreview'),
         icon: 'dashboard',

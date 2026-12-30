@@ -41,6 +41,9 @@ import { attachVoiceWebSocket, type IVoiceWebSocketProxy } from '@server/modules
 import { createVoiceDeviceBridge, type IVoiceDeviceBridge } from '@server/modules/voice/deviceBridge.ts';
 import { createVoiceSettings, type IVoiceSettingsBackend } from '@server/modules/voice/settings.ts';
 import { createVoiceModelManager } from '@server/modules/voice/modelManager.ts';
+import { ensureBaseVoiceModels } from '@server/modules/voice/baseModels.ts';
+import { getLocalVoiceRuntime } from '@server/modules/voice/localRuntime.ts';
+import { createVoiceProviders, type TVoiceProvidersFactory } from '@server/modules/voice/providers.ts';
 import { createVoiceProfilesStore, type IVoiceProfilesBackend } from '@server/modules/voice/profilesStore.ts';
 import { createVoiceSessionRegistry } from '@server/modules/voice/sessionRegistry.ts';
 import { createVoiceTraceStore } from '@server/modules/voice/trace.ts';
@@ -155,6 +158,16 @@ export const server = ({
   let beaconTimer: ReturnType<typeof setInterval> | undefined;
   const voiceSettings = createVoiceSettings(voiceSettingsStore ? { store: voiceSettingsStore } : {});
   const voiceModelManager = createVoiceModelManager({ dataDirectory, settings: voiceSettings });
+  const triggerBaseVoiceModels = (): void => {
+    // In-memory voice settings are used by tests and embedded scenarios; only
+    // a persistent hub installation auto-provisions base models.
+    if (!voiceSettingsStore) return;
+    void ensureBaseVoiceModels({ settings: voiceSettings, manager: voiceModelManager }).catch(error => {
+      console.warn('Base voice model check failed:', error);
+    });
+  };
+  const localVoice = getLocalVoiceRuntime({ ...(dataDirectory ? { dataDirectory } : {}) });
+  const voiceProviders: TVoiceProvidersFactory = settings => createVoiceProviders(settings, { localVoice });
   const voiceProfiles = createVoiceProfilesStore({
     ...(voiceProfilesStore ? { store: voiceProfilesStore } : {}),
     defaultSettings: () => voiceSettings.get(),
@@ -169,6 +182,7 @@ export const server = ({
     profilesStore: voiceProfiles,
     sessions: voiceSessions,
     trace: voiceTrace,
+    providers: voiceProviders,
     ...(voiceDeps ? { deps: voiceDeps } : {}),
   };
   if (voiceDeps) {
@@ -190,6 +204,7 @@ export const server = ({
       } catch (error) {
         console.error('Voice proxy reload failed:', error);
       }
+      triggerBaseVoiceModels();
     }, 50);
     voiceReloadTimer.unref?.();
   };
@@ -350,6 +365,9 @@ export const server = ({
       logical,
       voiceSettings,
       voiceModels: voiceModelManager,
+      voiceProviders,
+      ...(voiceDeps ? { voiceDeps } : {}),
+      localVoice,
       voiceProfiles,
       voiceSessions,
       voiceTrace,
@@ -460,6 +478,8 @@ export const server = ({
       httpServer?.listen(port, host);
     });
 
+    triggerBaseVoiceModels();
+
     if (cloud) {
       const socket = dgram.createSocket('udp4');
       beaconSocket = socket;
@@ -522,6 +542,7 @@ export const server = ({
     voiceProxy = undefined;
     voiceDeviceBridge?.close();
     voiceDeviceBridge = undefined;
+    await localVoice.shutdown();
     if (phoneSocket) {
       try {
         await phoneSocket.close();

@@ -7,11 +7,16 @@ import type {
 
 export interface ILogicalDeviceListProps {
   groups: ILogicalDeviceGroup[];
-  selectedId: string | null;
+  expandedId?: string | null;
   actionBusy?: ILogicalActionBusy | null;
 }
 
 export interface ILogicalDeviceListEmits {
+  toggle: [device: ILogicalDeviceView];
   select: [device: ILogicalDeviceView];
   action: [device: ILogicalDeviceView, capability: ILogicalCapability, value: boolean];
+}
+
+export interface ILogicalDeviceListSlots {
+  details?: (props: { device: ILogicalDeviceView }) => unknown;
 }

@@ -4,18 +4,41 @@
       <h1 class="mb-2 text-2xl font-semibold text-gray-dark-40 dark:text-white">{{ t('auth.changePasswordTitle') }}</h1>
       <p class="mb-6 text-sm text-gray-dark-25 dark:text-gray-main">{{ t('auth.changePasswordSubtitle') }}</p>
 
-      <div v-if="errorMessage" role="alert" class="mb-4 rounded-md border border-red-400/50 bg-red-50/80 px-4 py-3 text-sm text-red-700 dark:border-red-500/40 dark:bg-red-950/30 dark:text-red-200">
-        {{ errorMessage }}
-      </div>
-
-      <form class="flex flex-col gap-2" @submit.prevent="onSubmit">
-        <VTextField v-model="currentPassword" :label="t('auth.currentPassword')" type="password" autocomplete="current-password" />
-        <VTextField v-model="newPassword" :label="t('auth.newPassword')" type="password" autocomplete="new-password" />
-        <VTextField v-model="confirmPassword" :label="t('auth.confirmPassword')" type="password" autocomplete="new-password" />
+      <form class="flex flex-col gap-2" autocomplete="off" @submit.prevent="onSubmit">
+        <VTextField
+          v-model="currentPassword"
+          v-bind="currentPasswordAttrs"
+          :label="t('auth.currentPassword')"
+          type="password"
+          autocomplete="off"
+          :readonly="fieldsLocked"
+          @focus="unlockFields"
+          @click="unlockFields"
+        />
+        <VTextField
+          v-model="newPassword"
+          v-bind="newPasswordAttrs"
+          :label="t('auth.newPassword')"
+          type="password"
+          autocomplete="new-password"
+          :readonly="fieldsLocked"
+          @focus="unlockFields"
+          @click="unlockFields"
+        />
+        <VTextField
+          v-model="confirmPassword"
+          v-bind="confirmPasswordAttrs"
+          :label="t('auth.confirmPassword')"
+          type="password"
+          autocomplete="new-password"
+          :readonly="fieldsLocked"
+          @focus="unlockFields"
+          @click="unlockFields"
+        />
 
         <p class="text-xs text-gray-dark-25 dark:text-gray-main">{{ t('auth.passwordRule') }}</p>
 
-        <VButton color="blue" block :disabled="isLoading" @click="onSubmit">
+        <VButton color="blue" block type="submit" :disabled="isLoading">
           {{ isLoading ? t('auth.savingPassword') : t('auth.savePassword') }}
         </VButton>
       </form>
@@ -31,44 +54,66 @@
 import { ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { VButton, VTextField, VCard } from 'vuesp-components/components';
+import { useForm, useToast } from 'vuesp-components/composables';
 
 import { api } from '@/utils/helpers.ts';
 import { logout, setSession, type IAuthSession } from '@/utils/auth.ts';
 
 const { t } = useI18n();
+const toast = useToast();
 
-const currentPassword = ref('');
-const newPassword = ref('');
-const confirmPassword = ref('');
+const currentPasswordRequired = (value: string): true | string => (
+  value.length > 0 ? true : t('auth.currentPasswordRequired')
+);
+const newPasswordValid = (value: string, vals?: Record<string, unknown>): true | string => {
+  if (value.length === 0) return t('auth.newPasswordRequired');
+  if (value.length < 6) return t('auth.passwordTooShort');
+  if (typeof vals?.currentPassword === 'string' && value === vals.currentPassword) {
+    return t('auth.newPasswordSameAsCurrent');
+  }
+  return true;
+};
+const confirmPasswordValid = (value: string, vals?: Record<string, unknown>): true | string => {
+  if (value.length === 0) return t('auth.confirmPasswordRequired');
+  return value === vals?.newPassword ? true : t('auth.passwordsDoNotMatch');
+};
+
+const { values, defineField, handleSubmit } = useForm({
+  validationSchema: {
+    currentPassword: [currentPasswordRequired],
+    newPassword: [newPasswordValid],
+    confirmPassword: [confirmPasswordValid],
+  },
+  initialValues: { currentPassword: '', newPassword: '', confirmPassword: '' },
+});
+const [currentPassword, currentPasswordAttrs] = defineField<string>('currentPassword');
+const [newPassword, newPasswordAttrs] = defineField<string>('newPassword');
+const [confirmPassword, confirmPasswordAttrs] = defineField<string>('confirmPassword');
+
 const isLoading = ref(false);
-const errorMessage = ref('');
+const fieldsLocked = ref(true);
+
+const unlockFields = (): void => {
+  fieldsLocked.value = false;
+};
 
 const onLogout = () => void logout();
 
-const onSubmit = async (): Promise<void> => {
+const onSubmit = handleSubmit(async (): Promise<void> => {
   if (isLoading.value) return;
-  errorMessage.value = '';
-
-  if (currentPassword.value.length === 0 || newPassword.value.length < 6) {
-    errorMessage.value = t('auth.passwordRule');
-    return;
-  }
-  if (newPassword.value !== confirmPassword.value) {
-    errorMessage.value = t('auth.passwordsDoNotMatch');
-    return;
-  }
-
   isLoading.value = true;
+
   try {
     const session = await api.post<IAuthSession>('/auth/change-password', {
-      body: JSON.stringify({ currentPassword: currentPassword.value, newPassword: newPassword.value }),
+      body: JSON.stringify({ currentPassword: values.currentPassword, newPassword: values.newPassword }),
     });
     setSession(session);
     window.location.assign('/');
   } catch (cause) {
-    errorMessage.value = cause instanceof Error ? cause.message : t('auth.changePasswordFailed');
+    const message = cause instanceof Error ? cause.message : t('auth.changePasswordFailed');
+    toast.error(message, { duration: 8000 });
   } finally {
     isLoading.value = false;
   }
-};
+});
 </script>

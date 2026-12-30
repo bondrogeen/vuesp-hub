@@ -33,6 +33,7 @@ for (const file of ['index.html', 'display.css', 'display.js', 'preview.html', '
 
 await copyFile('server/module-host/module-runner.cjs', 'dist/module-runner.cjs');
 await copyFile('server/modules/scripts/script-runner.cjs', 'dist/script-runner.cjs');
+await copyFile('server/modules/voice/voice-worker.cjs', 'dist/voice-worker.cjs');
 
 await mkdir('dist/bin', { recursive: true });
 await writeFile(
@@ -65,13 +66,14 @@ const hubPackage = {
   engines: {
     node: '>=22.13.0',
   },
-  files: ['index.cjs', 'index.cjs.map', 'script-runner.cjs', 'module-runner.cjs', 'web', 'bin'],
+  files: ['index.cjs', 'index.cjs.map', 'script-runner.cjs', 'module-runner.cjs', 'voice-worker.cjs', 'web', 'bin'],
   dependencies: {
     acorn: rootPackage.dependencies.acorn,
     express: rootPackage.dependencies.express,
     'ffmpeg-static': rootPackage.dependencies['ffmpeg-static'],
     'quickjs-emscripten': rootPackage.dependencies['quickjs-emscripten'],
     serialport: rootPackage.dependencies.serialport,
+    'sherpa-onnx-node': rootPackage.dependencies['sherpa-onnx-node'],
     'socket.io': rootPackage.dependencies['socket.io'],
     'vuesp-dashboard-core': rootPackage.dependencies['vuesp-dashboard-core'],
     'vuesp-struct': rootPackage.dependencies['vuesp-struct'],

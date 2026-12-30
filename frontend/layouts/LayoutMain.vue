@@ -160,6 +160,7 @@ const pinnedMenu = computed<IMenuItemType[]>(() => [
   { name: t('common.settings'), icon: 'settings', path: '/profile/' },
   { name: t('files.title'), icon: 'storage', path: '/files/' },
   { name: t('scripts.title'), icon: 'script', path: '/scripts/' },
+  { name: t('builder.menu'), icon: 'code', path: '/builder/' },
 ]);
 
 const getMenu = computed(() => {

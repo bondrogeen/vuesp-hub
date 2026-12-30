@@ -4,6 +4,7 @@ import type { LogicalService } from '@server/modules/logical/application/logical
 import type { ILogicalDeviceView, ILogicalRawTarget } from '@server/modules/logical/domain/types.ts';
 
 import { mapLogicalDevicesToEntities, mapSnapshotToEntities, type IHaEntity } from './mapping.ts';
+import { buildSystemEntities, collectSystemInfo } from './systemEntities.ts';
 
 export interface IVoiceCatalogOptions {
   objects: ObjectRegistry;
@@ -64,8 +65,16 @@ export const createVoiceCatalog = ({ objects, storeModel, logical }: IVoiceCatal
           })),
       }
     : snapshot;
-  return [
+  const baseEntities = [
     ...mapLogicalDevicesToEntities(logicalDevices),
     ...mapSnapshotToEntities(rawSnapshot, areaByDevice),
+  ];
+  const systemInfo = collectSystemInfo({
+    devicesCount: snapshot.devices.length,
+    entitiesCount: baseEntities.length,
+  });
+  return [
+    ...buildSystemEntities(systemInfo),
+    ...baseEntities,
   ];
 };

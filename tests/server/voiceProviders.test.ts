@@ -10,6 +10,83 @@ import {
   createVoiceProviders,
 } from '@server/modules/voice/providers.ts';
 import { normalizeVoiceSettings } from '@root/shared/voiceSettings.ts';
+import type {
+  ILocalVoiceHealth,
+  ILocalVoiceHealthPayload,
+  ILocalVoiceRuntime,
+  ILocalVoiceSynthesizeResult,
+} from '@server/modules/voice/localRuntime.ts';
+
+interface IFakeLocalVoiceOptions {
+  transcribe?: (
+    pcm: Buffer,
+    sampleRate: number,
+    language: string,
+    model: string,
+    signal?: AbortSignal,
+  ) => Promise<string>;
+  synthesize?: (
+    text: string,
+    model: string,
+    voice: string,
+    speed: number,
+    signal?: AbortSignal,
+  ) => Promise<ILocalVoiceSynthesizeResult>;
+  health?: (payload?: ILocalVoiceHealthPayload, signal?: AbortSignal) => Promise<ILocalVoiceHealth>;
+}
+
+interface IFakeLocalVoice {
+  runtime: ILocalVoiceRuntime;
+  transcribeCalls: Array<{
+    pcm: Buffer;
+    sampleRate: number;
+    language: string;
+    model: string;
+    signal?: AbortSignal;
+  }>;
+  synthesizeCalls: Array<{
+    text: string;
+    model: string;
+    voice: string;
+    speed: number;
+    signal?: AbortSignal;
+  }>;
+  healthCalls: Array<{ payload?: ILocalVoiceHealthPayload; signal?: AbortSignal }>;
+  shutdownCalls: number;
+}
+
+const createFakeLocalVoice = (options: IFakeLocalVoiceOptions = {}): IFakeLocalVoice => {
+  const transcribeCalls: IFakeLocalVoice['transcribeCalls'] = [];
+  const synthesizeCalls: IFakeLocalVoice['synthesizeCalls'] = [];
+  const healthCalls: IFakeLocalVoice['healthCalls'] = [];
+  const fake: IFakeLocalVoice = {
+    transcribeCalls,
+    synthesizeCalls,
+    healthCalls,
+    shutdownCalls: 0,
+    runtime: {
+      transcribe: async (pcm, sampleRate, language, model, signal) => {
+        transcribeCalls.push({ pcm: Buffer.from(pcm), sampleRate, language, model, ...(signal ? { signal } : {}) });
+        if (options.transcribe) return options.transcribe(pcm, sampleRate, language, model, signal);
+        return 'ok';
+      },
+      synthesize: async (text, model, voice, speed, signal) => {
+        synthesizeCalls.push({ text, model, voice, speed, ...(signal ? { signal } : {}) });
+        if (options.synthesize) return options.synthesize(text, model, voice, speed, signal);
+        return { pcm: Buffer.from([1, 0, 2, 0]), sampleRate: 22_050 };
+      },
+      health: async (payload, signal) => {
+        healthCalls.push({ ...(payload ? { payload } : {}), ...(signal ? { signal } : {}) });
+        if (options.health) return options.health(payload, signal);
+        return { ok: true, sherpa: true, piperComponent: true };
+      },
+      shutdown: async () => {
+        fake.shutdownCalls += 1;
+      },
+    },
+  };
+  return fake;
+};
 
 const buildWav = (
   audioFormat: number,
@@ -125,42 +202,37 @@ test('limitTtsPcm keeps quiet PCM byte-identical and preserves an odd trailing b
   assert.equal(limitedOdd[4], 0xab);
 });
 
-test('TTS provider applies the peak limiter to synthesized PCM', async () => {
+test('TTS provider applies the peak limiter to synthesized PCM from local runtime', async () => {
   const loud = Buffer.alloc(8);
   loud.writeInt16LE(30_000, 0);
   loud.writeInt16LE(-30_000, 2);
   loud.writeInt16LE(10_000, 4);
   loud.writeInt16LE(0, 6);
-  const server = createServer((request, response) => {
-    request.resume();
-    if (request.url === '/synthesize') {
-      response.writeHead(200, { 'content-type': 'audio/pcm', 'x-sample-rate': '24000' });
-      response.end(loud);
-      return;
-    }
-    response.writeHead(404).end();
+  const fake = createFakeLocalVoice({
+    synthesize: async () => ({ pcm: Buffer.from(loud), sampleRate: 24_000 }),
   });
-  const port = await listen(server);
-  try {
-    const settings = normalizeVoiceSettings({
-      tts: {
-        provider: 'sherpa',
-        url: `http://127.0.0.1:${port}`,
-        model: 'test-model',
-        voice: 'test-voice',
-        sampleRate: 24_000,
-      },
-    });
-    const result = await createVoiceProviders(settings).tts.synthesize('Привет');
-    assert.equal(result.sampleRate, 24_000);
-    assert.equal(result.pcm.length, loud.length);
-    assert.equal(result.pcm.readInt16LE(0), 16_000);
-    assert.equal(result.pcm.readInt16LE(2), -16_000);
-    assert.equal(result.pcm.readInt16LE(4), 5_333);
-    assert.equal(result.pcm.readInt16LE(6), 0);
-  } finally {
-    await closeServer(server);
-  }
+  const settings = normalizeVoiceSettings({
+    tts: {
+      provider: 'sherpa',
+      model: 'test-model',
+      voice: 'test-voice',
+      sampleRate: 24_000,
+    },
+  });
+  assert.equal(settings.tts.url, '');
+  const result = await createVoiceProviders(settings, { localVoice: fake.runtime }).tts.synthesize('Привет');
+  assert.equal(result.sampleRate, 24_000);
+  assert.equal(result.pcm.length, loud.length);
+  assert.equal(result.pcm.readInt16LE(0), 16_000);
+  assert.equal(result.pcm.readInt16LE(2), -16_000);
+  assert.equal(result.pcm.readInt16LE(4), 5_333);
+  assert.equal(result.pcm.readInt16LE(6), 0);
+  assert.deepEqual(fake.synthesizeCalls, [{
+    text: 'Привет',
+    model: 'test-model',
+    voice: 'test-voice',
+    speed: 1,
+  }]);
 });
 
 test('openai TTS provider decodes float32 stereo WAV without double conversion', async () => {
@@ -182,7 +254,7 @@ test('openai TTS provider decodes float32 stereo WAV without double conversion',
     const settings = normalizeVoiceSettings({
       tts: { provider: 'openai', url: `http://127.0.0.1:${port}`, sampleRate: 24_000 },
     });
-    const providers = createVoiceProviders(settings);
+    const providers = createVoiceProviders(settings, { localVoice: createFakeLocalVoice().runtime });
     const result = await providers.tts.synthesize('Привет');
     assert.equal(result.sampleRate, 24_000);
     assert.equal(result.pcm.length, 2);
@@ -292,7 +364,7 @@ test('openai LLM provider sends top_p, max_tokens, extra body/headers and lists 
         extraBody: '{"seed":42,"model":"ignored"}',
       },
     });
-    const providers = createVoiceProviders(settings);
+    const providers = createVoiceProviders(settings, { localVoice: createFakeLocalVoice().runtime });
     const result = await providers.llm.chat([{ role: 'user', content: 'hello' }], []);
     assert.equal(result.content, 'ok');
     assert.deepEqual(result.toolCalls, []);
@@ -367,7 +439,7 @@ test('ollama LLM provider normalizes URLs, converts tool messages and sends opti
         extraBody: '{"think":false,"options":{"repeat_penalty":1.1}}',
       },
     });
-    const providers = createVoiceProviders(settings);
+    const providers = createVoiceProviders(settings, { localVoice: createFakeLocalVoice().runtime });
     const result = await providers.llm.chat(
       [
         { role: 'system', content: 'sys' },
@@ -437,18 +509,17 @@ test('ollama LLM provider normalizes URLs, converts tool messages and sends opti
   }
 });
 
-test('gigaedge and sherpa TTS providers call local sidecar with model and voice', async () => {
-  const requests: Array<{ body?: Record<string, unknown> }> = [];
+test('ollama LLM provider sends keep_alive -1 as a number and durations as strings', async () => {
+  const keepAlives: unknown[] = [];
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on('data', chunk => chunks.push(Buffer.from(chunk)));
     request.on('end', () => {
-      if (request.url === '/synthesize') {
+      if (request.url === '/api/chat') {
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
-        requests.push({ body });
-        const sampleRate = body.model === 'gigaedge-ru' ? '24000' : '22050';
-        response.writeHead(200, { 'content-type': 'audio/pcm', 'x-sample-rate': sampleRate });
-        response.end(Buffer.from([1, 0, 2, 0]));
+        keepAlives.push(body.keep_alive);
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ message: { role: 'assistant', content: 'ok' } }));
         return;
       }
       response.writeHead(404).end();
@@ -456,126 +527,255 @@ test('gigaedge and sherpa TTS providers call local sidecar with model and voice'
   });
   const port = await listen(server);
   try {
-    const gigaSettings = normalizeVoiceSettings({
-      tts: {
-        provider: 'gigaedge',
-        url: `http://127.0.0.1:${port}`,
-        model: 'gigaedge-ru',
-        voice: 'ru-giga-f01',
-        sampleRate: 24000,
-      },
-    });
-    const gigaResult = await createVoiceProviders(gigaSettings).tts.synthesize('Привет');
-    assert.equal(gigaResult.sampleRate, 24000);
-    assert.deepEqual([...gigaResult.pcm], [1, 0, 2, 0]);
-
-    const sherpaSettings = normalizeVoiceSettings({
-      tts: {
-        provider: 'sherpa',
-        url: `http://127.0.0.1:${port}`,
-        model: 'vits-piper-ru_RU-denis-medium',
-        voice: 'denis',
-        sampleRate: 22050,
-      },
-    });
-    const sherpaResult = await createVoiceProviders(sherpaSettings).tts.synthesize('Привет');
-    assert.equal(sherpaResult.sampleRate, 22050);
-
-    assert.equal(requests.length, 2);
-    assert.equal(requests[0]?.body?.text, 'Привет');
-    assert.equal(requests[0]?.body?.model, 'gigaedge-ru');
-    assert.equal(requests[0]?.body?.voice, 'ru-giga-f01');
-    assert.equal(requests[0]?.body?.speed, 1);
-    assert.equal(requests[1]?.body?.model, 'vits-piper-ru_RU-denis-medium');
-    assert.equal(requests[1]?.body?.voice, 'denis');
+    for (const keepAlive of [' -1 ', '24h']) {
+      const settings = normalizeVoiceSettings({
+        llm: {
+          provider: 'ollama',
+          url: `http://127.0.0.1:${port}`,
+          model: 'qwen2.5:7b-instruct',
+          keepAlive,
+        },
+      });
+      await createVoiceProviders(settings, { localVoice: createFakeLocalVoice().runtime }).llm.chat([{ role: 'user', content: 'hi' }], []);
+    }
+    assert.deepEqual(keepAlives, [-1, '24h']);
   } finally {
     await closeServer(server);
   }
 });
 
-test('sherpa ASR checkTurn posts PCM to /turn and degrades on HTTP errors or timeout', async () => {
-  let lastTurnBody: unknown;
-  let turnMode: 'ok' | 'error' | 'hang' = 'ok';
+test('ollama LLM provider lists loaded models from /api/ps and OpenAI exposes none', async () => {
+  const requests: Array<{ method?: string; url?: string }> = [];
   const server = createServer((request, response) => {
-    const chunks: Buffer[] = [];
-    request.on('data', chunk => chunks.push(Buffer.from(chunk)));
-    request.on('end', () => {
-      if (request.url !== '/turn') {
-        response.writeHead(404).end();
-        return;
-      }
-      const raw = Buffer.concat(chunks).toString('utf8');
-      lastTurnBody = raw ? JSON.parse(raw) as unknown : undefined;
-      if (turnMode === 'ok') {
-        response.writeHead(200, { 'content-type': 'application/json' });
-        response.end(JSON.stringify({ complete: true, probability: 0.75 }));
-        return;
-      }
-      if (turnMode === 'error') {
-        response.writeHead(503, { 'content-type': 'application/json' });
-        response.end(JSON.stringify({ error: 'turn unavailable' }));
-        return;
-      }
-      // hang without sending headers to trigger the provider timeout
-    });
+    requests.push({ method: request.method, url: request.url });
+    if (request.url === '/api/ps') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({
+        models: [
+          { name: 'qwen2.5:1.5b-instruct' },
+          { model: 'other:7b' },
+          { name: '  spaced  ' },
+          { name: '' },
+        ],
+      }));
+      return;
+    }
+    response.writeHead(404).end();
   });
   const port = await listen(server);
   try {
-    const pcm = Buffer.from([1, 0, 2, 0]);
-    const settings = normalizeVoiceSettings({
-      asr: { provider: 'sherpa', url: `http://127.0.0.1:${port}`, model: 'test-model' },
-    });
-    const providers = createVoiceProviders(settings);
-    assert.equal(typeof providers.asr.checkTurn, 'function');
-    const ok = await providers.asr.checkTurn?.(pcm, 16_000);
-    assert.deepEqual(ok, { complete: true, probability: 0.75 });
-    assert.deepEqual(lastTurnBody, {
-      pcmBase64: pcm.toString('base64'),
-      sampleRate: 16_000,
-    });
+    const ollama = createVoiceProviders(normalizeVoiceSettings({
+      llm: {
+        provider: 'ollama',
+        url: `http://127.0.0.1:${port}`,
+        model: 'qwen2.5:7b-instruct',
+      },
+    }), { localVoice: createFakeLocalVoice().runtime }).llm;
+    assert.ok(ollama.listLoadedModels);
+    assert.deepEqual(
+      await ollama.listLoadedModels(),
+      ['qwen2.5:1.5b-instruct', 'other:7b', 'spaced'],
+    );
 
-    turnMode = 'error';
-    assert.equal(await providers.asr.checkTurn?.(pcm, 16_000), null);
-
-    const pcmInvalid = await (async () => {
-      turnMode = 'ok';
-      lastTurnBody = undefined;
-      const invalidServer = createServer((request, response) => {
-        request.resume();
-        if (request.url === '/turn') {
-          response.writeHead(200, { 'content-type': 'application/json' });
-          response.end(JSON.stringify({ complete: true, probability: 'not-a-number' }));
-          return;
-        }
-        response.writeHead(404).end();
-      });
-      const invalidPort = await listen(invalidServer);
-      try {
-        const invalidSettings = normalizeVoiceSettings({
-          asr: { provider: 'sherpa', url: `http://127.0.0.1:${invalidPort}`, model: 'test-model' },
-        });
-        return await createVoiceProviders(invalidSettings).asr.checkTurn?.(pcm, 16_000);
-      } finally {
-        await closeServer(invalidServer);
-      }
-    })();
-    assert.deepEqual(pcmInvalid, { complete: true, probability: 0 });
-
-    turnMode = 'hang';
-    assert.equal(await providers.asr.checkTurn?.(pcm, 16_000), null);
-
-    const openai = createVoiceProviders(normalizeVoiceSettings({
-      asr: { provider: 'openai', url: `http://127.0.0.1:${port}`, model: 'whisper-1' },
-    }));
-    assert.equal(openai.asr.checkTurn, undefined);
+    const openAi = createVoiceProviders(normalizeVoiceSettings({
+      llm: {
+        provider: 'openai',
+        url: 'http://127.0.0.1:1/v1',
+        model: 'gpt-4o-mini',
+      },
+    }), { localVoice: createFakeLocalVoice().runtime }).llm;
+    assert.equal(openAi.listLoadedModels, undefined);
+    assert.deepEqual(requests, [{ method: 'GET', url: '/api/ps' }]);
   } finally {
     await closeServer(server);
   }
+});
+
+test('gigaedge and sherpa TTS providers call local runtime with model, voice and sample rate', async () => {
+  const fake = createFakeLocalVoice({
+    synthesize: async (_text, model) => ({
+      pcm: Buffer.from([1, 0, 2, 0]),
+      sampleRate: model === 'gigaedge-ru' ? 24_000 : 22_050,
+    }),
+  });
+  const gigaSettings = normalizeVoiceSettings({
+    tts: {
+      provider: 'gigaedge',
+      url: 'http://127.0.0.1:8765',
+      model: 'gigaedge-ru',
+      voice: 'ru-giga-f01',
+      sampleRate: 24_000,
+    },
+  });
+  assert.equal(gigaSettings.tts.url, '');
+  const gigaResult = await createVoiceProviders(gigaSettings, { localVoice: fake.runtime }).tts.synthesize('Привет');
+  assert.equal(gigaResult.sampleRate, 24_000);
+  assert.deepEqual([...gigaResult.pcm], [1, 0, 2, 0]);
+
+  const sherpaSettings = normalizeVoiceSettings({
+    tts: {
+      provider: 'sherpa',
+      url: 'http://127.0.0.1:8765',
+      model: 'vits-piper-ru_RU-denis-medium',
+      voice: 'denis',
+      sampleRate: 22_050,
+    },
+  });
+  assert.equal(sherpaSettings.tts.url, '');
+  const sherpaResult = await createVoiceProviders(sherpaSettings, { localVoice: fake.runtime }).tts.synthesize('Привет');
+  assert.equal(sherpaResult.sampleRate, 22_050);
+
+  assert.deepEqual(fake.synthesizeCalls.map(call => ({
+    text: call.text,
+    model: call.model,
+    voice: call.voice,
+    speed: call.speed,
+  })), [
+    { text: 'Привет', model: 'gigaedge-ru', voice: 'ru-giga-f01', speed: 1 },
+    { text: 'Привет', model: 'vits-piper-ru_RU-denis-medium', voice: 'denis', speed: 1 },
+  ]);
+});
+
+test('local TTS health reports missing component, model and gigaedge restrictions', async () => {
+  let health: ILocalVoiceHealth = {
+    ok: true,
+    sherpa: true,
+    piperComponent: true,
+    platform: 'linux-x64',
+    gigaedge: true,
+    modelInstalled: true,
+  };
+  let healthError: Error | null = null;
+  const fake = createFakeLocalVoice({
+    health: async () => {
+      if (healthError) throw healthError;
+      return health;
+    },
+  });
+
+  const sherpaSettings = normalizeVoiceSettings({
+    tts: { provider: 'sherpa', model: 'vits-piper-ru_RU-dmitri-medium', voice: 'dmitri' },
+  });
+  const sherpa = createVoiceProviders(sherpaSettings, { localVoice: fake.runtime }).tts;
+  assert.deepEqual(await sherpa.health?.(), { ok: true });
+  assert.deepEqual(fake.healthCalls[0]?.payload, {
+    kind: 'tts',
+    model: 'vits-piper-ru_RU-dmitri-medium',
+    voice: 'dmitri',
+  });
+
+  health = { ok: true, sherpa: true, piperComponent: false };
+  assert.deepEqual(await sherpa.health?.(), {
+    ok: false,
+    message: 'piper-phonemize component is not installed',
+  });
+
+  health = { ok: true, sherpa: true, piperComponent: true, modelInstalled: false };
+  assert.deepEqual(await sherpa.health?.(), {
+    ok: false,
+    message: 'TTS model is not installed: vits-piper-ru_RU-dmitri-medium',
+  });
+
+  health = { ok: false, sherpa: false, piperComponent: false, message: 'worker offline' };
+  assert.deepEqual(await sherpa.health?.(), { ok: false, message: 'worker offline' });
+
+  health = { ok: true, sherpa: true, piperComponent: true };
+  healthError = new Error('runtime exploded');
+  assert.deepEqual(await sherpa.health?.(), { ok: false, message: 'runtime exploded' });
+  healthError = null;
+
+  const gigaSettings = normalizeVoiceSettings({
+    tts: { provider: 'gigaedge', model: 'gigaedge-ru', voice: 'ru-giga-f01' },
+  });
+  const giga = createVoiceProviders(gigaSettings, { localVoice: fake.runtime }).tts;
+  health = { ok: true, sherpa: true, piperComponent: false, platform: 'darwin-arm64', gigaedge: true };
+  assert.deepEqual(await giga.health?.(), {
+    ok: false,
+    message: 'GigaEdge TTS is supported only on linux-x64',
+  });
+
+  health = { ok: true, sherpa: true, piperComponent: false, platform: 'linux-x64', gigaedge: false };
+  assert.deepEqual(await giga.health?.(), {
+    ok: false,
+    message: 'GigaEdge engine or model is not installed',
+  });
+
+  health = { ok: true, sherpa: true, piperComponent: false, platform: 'linux-x64', gigaedge: true };
+  assert.deepEqual(await giga.health?.(), { ok: true });
+  assert.deepEqual(fake.healthCalls[fake.healthCalls.length - 1]?.payload, {
+    kind: 'tts',
+    model: 'gigaedge-ru',
+    voice: 'ru-giga-f01',
+  });
+});
+
+test('local ASR has no checkTurn and delegates transcribe to the local runtime', async () => {
+  const pcm = Buffer.from([1, 0, 2, 0]);
+  const fake = createFakeLocalVoice({
+    transcribe: async (_pcm, _sampleRate, _language, model) => {
+      if (model === 'fail-model') throw new Error('asr failed');
+      return 'распознано';
+    },
+  });
+  const settings = normalizeVoiceSettings({
+    asr: { provider: 'sherpa', model: 'test-model', language: 'en' },
+  });
+  assert.equal(settings.asr.url, '');
+  const providers = createVoiceProviders(settings, { localVoice: fake.runtime });
+  assert.equal(providers.asr.checkTurn, undefined);
+  assert.equal(await providers.asr.transcribe(pcm, 16_000), 'распознано');
+  assert.equal(fake.transcribeCalls.length, 1);
+  assert.deepEqual([...fake.transcribeCalls[0]!.pcm], [...pcm]);
+  assert.equal(fake.transcribeCalls[0]?.sampleRate, 16_000);
+  assert.equal(fake.transcribeCalls[0]?.language, 'en');
+  assert.equal(fake.transcribeCalls[0]?.model, 'test-model');
+
+  const openai = createVoiceProviders(normalizeVoiceSettings({
+    asr: { provider: 'openai', url: 'http://127.0.0.1:1/v1', model: 'whisper-1' },
+  }), { localVoice: fake.runtime });
+  assert.equal(openai.asr.checkTurn, undefined);
+});
+
+test('local ASR health reports missing runtime and model', async () => {
+  let health: ILocalVoiceHealth = { ok: true, sherpa: true, piperComponent: true, modelInstalled: true };
+  let healthError: Error | null = null;
+  const fake = createFakeLocalVoice({
+    health: async () => {
+      if (healthError) throw healthError;
+      return health;
+    },
+  });
+  const settings = normalizeVoiceSettings({
+    asr: { provider: 'sherpa', model: 'test-model', language: 'ru' },
+  });
+  const asr = createVoiceProviders(settings, { localVoice: fake.runtime }).asr;
+  assert.deepEqual(await asr.health?.(), { ok: true });
+  assert.deepEqual(fake.healthCalls[0]?.payload, { kind: 'asr', model: 'test-model' });
+
+  health = { ok: false, sherpa: false, piperComponent: false, message: 'worker failed' };
+  assert.deepEqual(await asr.health?.(), { ok: false, message: 'worker failed' });
+
+  health = { ok: true, sherpa: false, piperComponent: false };
+  assert.deepEqual(await asr.health?.(), { ok: false, message: 'sherpa-onnx runtime is not available' });
+
+  health = { ok: true, sherpa: true, piperComponent: true, modelInstalled: false };
+  assert.deepEqual(await asr.health?.(), { ok: false, message: 'ASR model is not installed: test-model' });
+
+  health = { ok: true, sherpa: true, piperComponent: true };
+  healthError = new Error('runtime exploded');
+  assert.deepEqual(await asr.health?.(), { ok: false, message: 'runtime exploded' });
 });
 
 test('ASR providers apply the voice dictionary and pass a prompt to OpenAI', async () => {
   const sherpaTexts = ['Turn on VSP now.', 'Open the views pub.'];
   let sherpaCalls = 0;
+  const fake = createFakeLocalVoice({
+    transcribe: async () => {
+      const text = sherpaTexts[Math.min(sherpaCalls, sherpaTexts.length - 1)] ?? '';
+      sherpaCalls += 1;
+      return text;
+    },
+  });
   let lastMultipart: Buffer | undefined;
   let lastAuth: string | undefined;
   let multipartCount = 0;
@@ -584,13 +784,6 @@ test('ASR providers apply the voice dictionary and pass a prompt to OpenAI', asy
     request.on('data', chunk => chunks.push(Buffer.from(chunk)));
     request.on('end', () => {
       const body = Buffer.concat(chunks);
-      if (request.url === '/transcribe') {
-        const text = sherpaTexts[Math.min(sherpaCalls, sherpaTexts.length - 1)] ?? '';
-        sherpaCalls += 1;
-        response.writeHead(200, { 'content-type': 'application/json' });
-        response.end(JSON.stringify({ text }));
-        return;
-      }
       if (request.url === '/audio/transcriptions') {
         multipartCount += 1;
         lastMultipart = body;
@@ -607,24 +800,25 @@ test('ASR providers apply the voice dictionary and pass a prompt to OpenAI', asy
     const sherpaFuzzy = normalizeVoiceSettings({
       asr: {
         provider: 'sherpa',
-        url: `http://127.0.0.1:${port}`,
         model: 'test-model',
         customWords: 'Vuesp',
       },
     });
-    const fuzzy = await createVoiceProviders(sherpaFuzzy).asr.transcribe(Buffer.from([1, 0, 2, 0]), 16_000);
+    const fuzzy = await createVoiceProviders(sherpaFuzzy, { localVoice: fake.runtime })
+      .asr.transcribe(Buffer.from([1, 0, 2, 0]), 16_000);
     assert.equal(fuzzy, 'Turn on Vuesp now.');
 
     const sherpaReplacements = normalizeVoiceSettings({
       asr: {
         provider: 'sherpa',
-        url: `http://127.0.0.1:${port}`,
         model: 'test-model',
         replacements: 'views pub = Vuesp',
       },
     });
-    const replaced = await createVoiceProviders(sherpaReplacements).asr.transcribe(Buffer.from([1, 0, 2, 0]), 16_000);
+    const replaced = await createVoiceProviders(sherpaReplacements, { localVoice: fake.runtime })
+      .asr.transcribe(Buffer.from([1, 0, 2, 0]), 16_000);
     assert.equal(replaced, 'Open the Vuesp.');
+    assert.equal(sherpaCalls, 2);
 
     const openaiWithPrompt = normalizeVoiceSettings({
       asr: {
@@ -637,7 +831,8 @@ test('ASR providers apply the voice dictionary and pass a prompt to OpenAI', asy
         replacements: 'views pub = Vuesp',
       },
     });
-    const corrected = await createVoiceProviders(openaiWithPrompt).asr.transcribe(Buffer.from([1, 0, 2, 0]), 16_000);
+    const corrected = await createVoiceProviders(openaiWithPrompt, { localVoice: fake.runtime })
+      .asr.transcribe(Buffer.from([1, 0, 2, 0]), 16_000);
     assert.equal(corrected, 'Open the Vuesp.');
     assert.equal(lastAuth, 'Bearer sk-test');
     assert.ok(lastMultipart);
@@ -656,7 +851,8 @@ test('ASR providers apply the voice dictionary and pass a prompt to OpenAI', asy
         customWords: '',
       },
     });
-    await createVoiceProviders(openaiWithoutPrompt).asr.transcribe(Buffer.from([1, 0, 2, 0]), 16_000);
+    await createVoiceProviders(openaiWithoutPrompt, { localVoice: fake.runtime })
+      .asr.transcribe(Buffer.from([1, 0, 2, 0]), 16_000);
     assert.ok(lastMultipart);
     assert.equal(lastMultipart.includes(Buffer.from('name="prompt"')), false);
     assert.equal(lastMultipart.includes(Buffer.from('name="language"')), true);
@@ -670,7 +866,8 @@ test('ASR providers apply the voice dictionary and pass a prompt to OpenAI', asy
         customWords: '',
       },
     });
-    await createVoiceProviders(openaiAutoLanguage).asr.transcribe(Buffer.from([1, 0, 2, 0]), 16_000);
+    await createVoiceProviders(openaiAutoLanguage, { localVoice: fake.runtime })
+      .asr.transcribe(Buffer.from([1, 0, 2, 0]), 16_000);
     assert.ok(lastMultipart);
     assert.equal(lastMultipart.includes(Buffer.from('name="language"')), false);
 
@@ -683,7 +880,8 @@ test('ASR providers apply the voice dictionary and pass a prompt to OpenAI', asy
         customWords: '',
       },
     });
-    await createVoiceProviders(openaiEmptyLanguage).asr.transcribe(Buffer.from([1, 0, 2, 0]), 16_000);
+    await createVoiceProviders(openaiEmptyLanguage, { localVoice: fake.runtime })
+      .asr.transcribe(Buffer.from([1, 0, 2, 0]), 16_000);
     assert.ok(lastMultipart);
     assert.equal(lastMultipart.includes(Buffer.from('name="language"')), false);
     assert.equal(multipartCount, 4);

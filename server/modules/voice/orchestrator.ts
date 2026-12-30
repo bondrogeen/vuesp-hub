@@ -6,7 +6,18 @@ import {
   type IVoiceReadyProfile,
 } from '@root/shared/voiceProtocol.ts';
 import type { IVoiceTraceDraft, TVoiceTraceCallback } from '@root/shared/voiceTrace.ts';
-import { callVoiceTool, listVoiceTools, type IMcpDeps } from './mcp.ts';
+import { renderVoicePromptContext } from './context.ts';
+import type { IHaEntity } from './mapping.ts';
+import {
+  callVoiceTool,
+  filterTargets,
+  isBroadcastUtterance,
+  isEntityMentionedInText,
+  isTextMentionedInText,
+  matchesEntityText,
+  resolveNameFilter,
+  type IMcpDeps,
+} from './mcp.ts';
 import type { ILlmMessage, ITurnCheckResult, IVoiceProviders } from './providers.ts';
 
 export type TOrchestratorProviders = Pick<IVoiceProviders, 'asr' | 'tts' | 'llm'>;
@@ -59,8 +70,176 @@ const MAX_FRAGMENT_CHARS = 300;
 const MAX_SPOKEN_ANSWER_CHARS = 200;
 const FALLBACK_ASR_TEXT = 'Не расслышал, повторите, пожалуйста.';
 const FALLBACK_DONE_TEXT = 'Готово.';
+const FALLBACK_UNKNOWN_COMMAND_TEXT = 'Не понял команду. Повторите, пожалуйста.';
 const FALLBACK_ASR_ERROR = 'Не удалось распознать речь. Попробуйте ещё раз.';
 const FALLBACK_TURN_ERROR = 'Не удалось получить ответ. Попробуйте ещё раз.';
+const FALLBACK_PLANNED_ERROR = 'Не удалось выполнить команду.';
+const VOICE_CONTEXT_INSTRUCTION =
+  'Используй точные имена и зоны из списка. На вопросы о показаниях отвечай по актуальным показаниям датчиков в сообщении пользователя.';
+
+const VOICE_TOOLS_INSTRUCTION =
+  'Для управления обязательно вызывай инструмент и не отвечай, что действие выполнено, без вызова инструмента. Для нескольких устройств вызывай инструмент ОДИН раз и указывай в name общую часть названия, не перечисляй устройства по одному. Примеры: «выключи все реле» → один turn_off с {"name":"Реле"}; «выключи все устройства» → один turn_off с {}; «выключи свет в зале» → один turn_off с {"name":"Свет","area":"Зал"}; «сделай свет в зале потише» → set_light с {"name":"Свет","area":"Зал","brightness":30}; «поставь свет на 50%» → set_light с {"name":"Свет","brightness":50}. Если устройства или подходящего инструмента нет в списке, не вызывай другой инструмент и не подменяй устройство — ответь, что не умеешь это сделать.';
+
+const TOOL_ERROR_TEXT_LIMIT = 200;
+
+interface IVoiceLlmTool {
+  alias: string;
+  name: string;
+  description: string;
+  extra: Record<string, unknown>;
+  domains: readonly string[];
+}
+
+const VOICE_LLM_TOOLS: readonly IVoiceLlmTool[] = [
+  {
+    alias: 'turn_on',
+    name: 'intent__HassTurnOn',
+    description: 'Включить устройство',
+    extra: {},
+    domains: ['light', 'switch', 'cover', 'valve'],
+  },
+  {
+    alias: 'turn_off',
+    name: 'intent__HassTurnOff',
+    description: 'Выключить устройство',
+    extra: {},
+    domains: ['light', 'switch', 'cover', 'valve'],
+  },
+  {
+    alias: 'set_light',
+    name: 'light__HassLightSet',
+    description: 'Установить яркость света 0..100 (brightness): потише, ярче, притуши, на N%',
+    extra: { brightness: { type: 'number' } },
+    domains: ['light'],
+  },
+  {
+    alias: 'set_position',
+    name: 'intent__HassSetPosition',
+    description: 'Установить положение 0..100 (position)',
+    extra: { position: { type: 'number' } },
+    domains: ['cover', 'valve'],
+  },
+];
+
+const VOICE_LLM_ALIAS_TO_NAME: Record<string, string> = Object.fromEntries(
+  VOICE_LLM_TOOLS.map(tool => [tool.alias, tool.name]),
+);
+
+interface IWildcardPlan {
+  tool: string;
+  args: Record<string, unknown>;
+}
+
+const WILDCARD_WAKE_WORDS = new Set(['алиса', 'алекса', 'окей', 'эй']);
+const WILDCARD_WORD_TOKENS = new Set(['все', 'всё', 'весь', 'вся', 'всех']);
+const WILDCARD_OBJECT_TOKENS = new Set([
+  'устройства',
+  'устройство',
+  'устройств',
+  'приборы',
+  'прибор',
+  'приборов',
+  'девайсы',
+  'девайс',
+  'всё',
+  'все',
+]);
+const WILDCARD_VERB_TOOLS: Record<string, string> = {
+  включи: 'intent__HassTurnOn',
+  включить: 'intent__HassTurnOn',
+  вруби: 'intent__HassTurnOn',
+  зажги: 'intent__HassTurnOn',
+  выключи: 'intent__HassTurnOff',
+  выключить: 'intent__HassTurnOff',
+  отключи: 'intent__HassTurnOff',
+  выруби: 'intent__HassTurnOff',
+  погаси: 'intent__HassTurnOff',
+};
+const WILDCARD_QUESTION_TOKENS = new Set([
+  'ли',
+  'как',
+  'что',
+  'чем',
+  'где',
+  'куда',
+  'какой',
+  'какая',
+  'какие',
+  'какое',
+  'сколько',
+  'почему',
+  'зачем',
+  'когда',
+  'можно',
+  'нельзя',
+  'или',
+  'не',
+]);
+
+const normalizePlannedText = (text: string): string =>
+  text
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/[\p{P}\p{S}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/**
+ * Deterministic fast-path for wildcard control commands such as
+ * «выключи все реле» or «включи всё в зале». Returns null for everything else
+ * so the normal LLM path handles it.
+ */
+const planWildcardCommand = (transcript: string): IWildcardPlan | null => {
+  if (/\?\s*$/.test(transcript.trim())) return null;
+  const normalized = normalizePlannedText(transcript);
+  if (!normalized) return null;
+  const tokens = normalized.split(' ');
+  let verbIndex = -1;
+  for (let index = 0; index < tokens.length && index < 4; index += 1) {
+    const token = tokens[index]!;
+    if (WILDCARD_VERB_TOOLS[token]) {
+      verbIndex = index;
+      break;
+    }
+    if (!WILDCARD_WAKE_WORDS.has(token)) return null;
+  }
+  if (verbIndex < 0) return null;
+  const tool = WILDCARD_VERB_TOOLS[tokens[verbIndex]!]!;
+  let next = verbIndex + 1;
+  const wildcardToken = tokens[next];
+  if (!wildcardToken || !WILDCARD_WORD_TOKENS.has(wildcardToken)) return null;
+  while (next < tokens.length && WILDCARD_WORD_TOKENS.has(tokens[next]!)) next += 1;
+  const restTokens = tokens.slice(next);
+  if (restTokens.some(token => WILDCARD_VERB_TOOLS[token] || WILDCARD_QUESTION_TOKENS.has(token))) {
+    return null;
+  }
+  const remainder = restTokens.join(' ');
+  let objectPart = remainder;
+  let areaPart = '';
+  if (remainder) {
+    const areaMatch = /^(.*?)\s+в\s+(.+)$/.exec(remainder);
+    if (areaMatch) {
+      objectPart = areaMatch[1].trim();
+      areaPart = areaMatch[2].trim();
+    } else if (/^в\s+/.test(remainder)) {
+      objectPart = '';
+      areaPart = remainder.replace(/^в\s+/, '').trim();
+    }
+  }
+  const objectTokens = objectPart ? objectPart.split(' ') : [];
+  const areaTokens = areaPart ? areaPart.split(' ') : [];
+  if (objectTokens.length > 4 || areaTokens.length > 3) return null;
+  if (areaPart && !areaTokens.length) return null;
+  if (objectTokens.some(token => WILDCARD_QUESTION_TOKENS.has(token) || WILDCARD_VERB_TOOLS[token])) {
+    return null;
+  }
+  const genericObject = !objectPart
+    || (objectTokens.length === 1 && WILDCARD_OBJECT_TOKENS.has(objectTokens[0]!));
+  const args: Record<string, unknown> = {};
+  if (!genericObject) args.name = objectPart;
+  if (areaPart) args.area = areaPart;
+  return { tool, args };
+};
 
 const CANCEL_PHRASES = new Set([
   'отмена',
@@ -205,6 +384,81 @@ const parseToolArguments = (raw: string): Record<string, unknown> => {
   } catch {
     return {};
   }
+};
+
+const isWildcardArea = (value: string): boolean => {
+  const normalized = value.trim().toLowerCase().replace(/ё/g, 'е');
+  return normalized === 'all' || normalized === 'все' || normalized === 'весь' || normalized === 'вся';
+};
+
+const normalizeToolArguments = (args: Record<string, unknown>): Record<string, unknown> => {
+  const normalized: Record<string, unknown> = { ...args };
+  const nameValue = normalized.name;
+  const nameMissing = nameValue === undefined
+    || nameValue === null
+    || (typeof nameValue === 'string' && !nameValue.trim());
+  if (nameMissing && typeof normalized.object === 'string' && normalized.object.trim()) {
+    normalized.name = normalized.object;
+    delete normalized.object;
+  }
+  return normalized;
+};
+
+interface ITextToolCall {
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+/**
+ * Some small LLMs emit a tool call as plain JSON in the assistant content
+ * instead of `tool_calls`. Recognizes a single object with a known tool name
+ * and object/JSON-string arguments; returns null otherwise.
+ */
+const parseTextToolCall = (
+  content: string,
+  availableNames: ReadonlySet<string>,
+): ITextToolCall | null => {
+  const trimmed = content.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+  const start = trimmed.indexOf('{');
+  const end = trimmed.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || typeof parsed.name !== 'string' || !availableNames.has(parsed.name)) {
+    return null;
+  }
+  let args: Record<string, unknown>;
+  if (isRecord(parsed.arguments)) {
+    args = parsed.arguments;
+  } else if (typeof parsed.arguments === 'string') {
+    try {
+      const parsedArgs: unknown = JSON.parse(parsed.arguments);
+      if (!isRecord(parsedArgs)) return null;
+      args = parsedArgs;
+    } catch {
+      return null;
+    }
+  } else {
+    return null;
+  }
+  return { name: parsed.name, arguments: args };
+};
+
+const compactToolResult = (result: string, success: boolean): string => {
+  if (success) return JSON.stringify({ success: true });
+  let errorText = '';
+  try {
+    const parsed: unknown = JSON.parse(result);
+    if (isRecord(parsed) && typeof parsed.error === 'string') errorText = parsed.error;
+  } catch {
+    // Fall back to the raw result text below.
+  }
+  if (!errorText) errorText = result.slice(0, TOOL_ERROR_TEXT_LIMIT);
+  return JSON.stringify({ success: false, error: errorText });
 };
 
 /**
@@ -440,14 +694,19 @@ export const attachVoiceOrchestrator = (
       history.length = 0;
       return;
     }
+    // Keep the prompt prefix stable for remote LLM prompt caching: a sliding
+    // window shifts the oldest turn out of the prefix every turn and
+    // invalidates the cache from the start of history. When full, clear the
+    // whole history instead so only the system prompt stays cached and the
+    // current user message is evaluated.
+    if (history.length >= limit) history.length = 0;
     history.push({ user, assistant });
-    if (history.length > limit) history.splice(0, history.length - limit);
   };
 
-  const buildMessages = (transcript: string): ILlmMessage[] => {
+  const buildMessages = (transcript: string, systemPrompt: string): ILlmMessage[] => {
     const messages: ILlmMessage[] = [];
-    if (settings.llm.systemPrompt.trim()) {
-      messages.push({ role: 'system', content: settings.llm.systemPrompt });
+    if (systemPrompt.trim()) {
+      messages.push({ role: 'system', content: systemPrompt });
     }
     for (const turn of history) {
       messages.push({ role: 'user', content: turn.user });
@@ -457,14 +716,56 @@ export const attachVoiceOrchestrator = (
     return messages;
   };
 
-  const toolDefinitions = (): Array<Record<string, unknown>> => {
+  const buildPrompt = (
+    entities: readonly IHaEntity[],
+    toolsAvailable: boolean,
+  ): { systemPrompt: string; states: string } => {
+    const basePrompt = settings.llm.systemPrompt;
+    if (!entities.length) return { systemPrompt: basePrompt, states: '' };
+    const { devices, states } = renderVoicePromptContext(entities);
+    const parts: string[] = [];
+    if (basePrompt.trim()) parts.push(basePrompt);
+    parts.push(`Устройства (имя | зона):\n${devices}`);
+    parts.push(
+      toolsAvailable
+        ? `${VOICE_CONTEXT_INSTRUCTION} ${VOICE_TOOLS_INSTRUCTION}`
+        : VOICE_CONTEXT_INSTRUCTION,
+    );
+    return { systemPrompt: parts.join('\n\n'), states };
+  };
+
+  const loadTurnEntities = async (): Promise<IHaEntity[]> => {
+    try {
+      if (typeof deps.loadEntities !== 'function') return [];
+      const loaded = await deps.loadEntities();
+      return Array.isArray(loaded) ? loaded : [];
+    } catch (error) {
+      logger?.('warn', `voice entities load failed: ${errorMessage(error)}`);
+      return [];
+    }
+  };
+
+  const toolDefinitions = (entities: readonly IHaEntity[]): Array<Record<string, unknown>> => {
     if (!settings.llm.toolsEnabled) return [];
-    return listVoiceTools().map(tool => ({
+    const entityDomains: Set<string> | null = entities.length > 0
+      ? new Set(entities.map(entity => entity.domain))
+      : null;
+    const available = entityDomains
+      ? VOICE_LLM_TOOLS.filter(tool => tool.domains.some(domain => entityDomains.has(domain)))
+      : VOICE_LLM_TOOLS;
+    return available.map(tool => ({
       type: 'function',
       function: {
-        name: tool.name,
+        name: tool.alias,
         description: tool.description,
-        parameters: tool.inputSchema,
+        parameters: {
+          type: 'object',
+          properties: {
+            name: { type: 'string' },
+            area: { type: 'string' },
+            ...tool.extra,
+          },
+        },
       },
     }));
   };
@@ -474,9 +775,25 @@ export const attachVoiceOrchestrator = (
     gen: number,
     ctrl: AbortController,
     turnId: string,
-  ): Promise<string> => {
-    const messages = buildMessages(transcript);
-    const tools = toolDefinitions();
+  ): Promise<{ answer: string; userContent: string }> => {
+    const entities = await loadTurnEntities();
+    if (isStale(gen, ctrl)) throw new Error('cancelled');
+    const tools = toolDefinitions(entities);
+    const { systemPrompt, states } = buildPrompt(entities, tools.length > 0);
+    const userContent = states
+      ? `Актуальные показания датчиков: ${states}\n${transcript}`
+      : transcript;
+    const messages = buildMessages(userContent, systemPrompt);
+    const availableToolNames = new Set<string>();
+    for (const tool of tools) {
+      const fn = isRecord(tool.function) ? tool.function : null;
+      const alias = fn && typeof fn.name === 'string' ? fn.name : '';
+      if (!alias) continue;
+      availableToolNames.add(alias);
+      const realName = VOICE_LLM_ALIAS_TO_NAME[alias];
+      if (realName) availableToolNames.add(realName);
+    }
+    let textCallSeq = 0;
     const startedAt = Date.now();
     let toolCallsCount = 0;
     emitTrace({
@@ -488,6 +805,7 @@ export const attachVoiceOrchestrator = (
         model: settings.llm.model,
         toolsEnabled: settings.llm.toolsEnabled,
         tools: tools.length,
+        entities: entities.length,
       },
     });
 
@@ -496,34 +814,96 @@ export const attachVoiceOrchestrator = (
         const response = await providers.llm.chat(messages, tools, ctrl.signal);
         if (isStale(gen, ctrl)) throw new Error('cancelled');
 
-        if (response.toolCalls.length > 0 && settings.llm.toolsEnabled) {
-          toolCallsCount += response.toolCalls.length;
+        let toolCalls = response.toolCalls;
+        let synthesizedCall = false;
+        if (settings.llm.toolsEnabled && toolCalls.length === 0) {
+          const parsedCall = parseTextToolCall(response.content, availableToolNames);
+          if (parsedCall) {
+            textCallSeq += 1;
+            synthesizedCall = true;
+            toolCalls = [{
+              id: `text_call_${textCallSeq}`,
+              type: 'function',
+              function: {
+                name: parsedCall.name,
+                arguments: JSON.stringify(parsedCall.arguments),
+              },
+            }];
+          }
+        }
+
+        if (toolCalls.length > 0 && settings.llm.toolsEnabled) {
+          toolCallsCount += toolCalls.length;
           messages.push({
             role: 'assistant',
-            content: response.content || null,
-            tool_calls: response.toolCalls,
+            content: synthesizedCall ? null : response.content || null,
+            tool_calls: toolCalls,
           });
-          for (const toolCall of response.toolCalls) {
-            const args = parseToolArguments(toolCall.function.arguments);
-            const name = toolCall.function.name;
+          for (const toolCall of toolCalls) {
+            const args = normalizeToolArguments(parseToolArguments(toolCall.function.arguments));
+            const alias = toolCall.function.name;
+            const name = VOICE_LLM_ALIAS_TO_NAME[alias] ?? alias;
+            let areaRejected = false;
+            if (entities.length > 0 && typeof args.area === 'string') {
+              const area = args.area.trim();
+              if (area && !isWildcardArea(area)) {
+                if (!isTextMentionedInText(area, transcript)) {
+                  delete args.area;
+                } else {
+                  const areaMatched = filterTargets(entities, args);
+                  if (!areaMatched.some(entity => matchesEntityText(entity.area, area))) {
+                    areaRejected = true;
+                  }
+                }
+              }
+            }
             const toolStartedAt = Date.now();
             emitTrace({
               stage: 'tool',
               event: 'tool.call',
               turnId,
               text: name,
-              data: { name, arguments: args },
+              data: { name, alias, arguments: args },
             });
             let result: string;
             let success = true;
-            try {
-              result = await callVoiceTool(name, args, deps);
-            } catch (error) {
+            let rejection: string | null = null;
+            if (!availableToolNames.has(alias) && !availableToolNames.has(name)) {
+              rejection = 'Инструмент недоступен';
+            } else if (areaRejected) {
+              rejection = 'Устройство не найдено';
+            } else if (
+              entities.length > 0
+              && alias !== 'set_light'
+              && name !== 'light__HassLightSet'
+              && resolveNameFilter(args.name)
+            ) {
+              const matched = filterTargets(entities, args);
+              if (!matched.length) {
+                rejection = 'Устройство не найдено';
+              } else if (
+                !isBroadcastUtterance(transcript)
+                && !matched.some(entity => isEntityMentionedInText(entity, transcript))
+              ) {
+                rejection = 'Устройство не найдено';
+              }
+            }
+            if (rejection) {
               success = false;
               result = JSON.stringify({
                 success: false,
-                error: errorMessage(error),
+                error: rejection,
               });
+            } else {
+              try {
+                result = await callVoiceTool(name, args, deps);
+              } catch (error) {
+                success = false;
+                result = JSON.stringify({
+                  success: false,
+                  error: errorMessage(error),
+                });
+              }
             }
             if (isStale(gen, ctrl)) throw new Error('cancelled');
             if (success) {
@@ -545,15 +925,19 @@ export const attachVoiceOrchestrator = (
             messages.push({
               role: 'tool',
               tool_call_id: toolCall.id,
-              name,
-              content: result,
+              name: alias,
+              content: compactToolResult(result, success),
             });
           }
           continue;
         }
 
         const content = response.content.trim();
-        const answer = content ? clampSpokenAnswer(content) || FALLBACK_DONE_TEXT : FALLBACK_DONE_TEXT;
+        const answer = content
+          ? clampSpokenAnswer(content) || FALLBACK_DONE_TEXT
+          : round === 0 && toolCallsCount === 0
+            ? FALLBACK_UNKNOWN_COMMAND_TEXT
+            : FALLBACK_DONE_TEXT;
         emitTrace({
           stage: 'llm',
           event: 'llm.done',
@@ -567,7 +951,7 @@ export const attachVoiceOrchestrator = (
             toolCalls: toolCallsCount,
           },
         });
-        return answer;
+        return { answer, userContent };
       }
 
       emitTrace({
@@ -583,7 +967,7 @@ export const attachVoiceOrchestrator = (
           toolCalls: toolCallsCount,
         },
       });
-      return FALLBACK_DONE_TEXT;
+      return { answer: FALLBACK_DONE_TEXT, userContent };
     } catch (error) {
       if (!isStale(gen, ctrl)) {
         emitTrace({
@@ -794,22 +1178,89 @@ export const attachVoiceOrchestrator = (
     finishTurn(gen, ctrl);
   };
 
+  const runPlannedTurn = async (
+    plan: IWildcardPlan,
+    transcript: string,
+    gen: number,
+    ctrl: AbortController,
+    turnId: string,
+  ): Promise<void> => {
+    const startedAt = Date.now();
+    emitTrace({
+      stage: 'tool',
+      event: 'tool.call',
+      turnId,
+      text: plan.tool,
+      data: { name: plan.tool, alias: 'planned', arguments: plan.args },
+    });
+    let result: string;
+    let success = true;
+    try {
+      result = await callVoiceTool(plan.tool, plan.args, deps);
+    } catch (error) {
+      success = false;
+      result = JSON.stringify({ success: false, error: errorMessage(error) });
+    }
+    if (isStale(gen, ctrl)) return;
+    if (success) {
+      try {
+        const parsed: unknown = JSON.parse(result);
+        if (isRecord(parsed) && parsed.success === false) success = false;
+      } catch {
+        // A non-JSON tool result is treated as successful.
+      }
+    }
+    emitTrace({
+      stage: 'tool',
+      event: 'tool.result',
+      turnId,
+      durationMs: Date.now() - startedAt,
+      text: result,
+      data: { name: plan.tool, success, result },
+    });
+    const answer = success ? FALLBACK_DONE_TEXT : FALLBACK_PLANNED_ERROR;
+    emitTrace({
+      stage: 'llm',
+      event: 'llm.done',
+      turnId,
+      durationMs: Date.now() - startedAt,
+      text: answer,
+      data: {
+        provider: settings.llm.provider,
+        model: settings.llm.model,
+        toolRounds: 0,
+        toolCalls: 1,
+        planned: true,
+      },
+    });
+    updateHistory(transcript, answer);
+    await finishSpokenTurn(answer, gen, ctrl, turnId);
+  };
+
   const runTurn = async (
     transcript: string,
     gen: number,
     ctrl: AbortController,
     turnId: string,
   ): Promise<void> => {
+    if (settings.llm.toolsEnabled) {
+      const plan = planWildcardCommand(transcript);
+      if (plan) {
+        await runPlannedTurn(plan, transcript, gen, ctrl, turnId);
+        return;
+      }
+    }
     let answer: string;
+    let userContent: string;
     try {
-      answer = await generateAnswer(transcript, gen, ctrl, turnId);
+      ({ answer, userContent } = await generateAnswer(transcript, gen, ctrl, turnId));
     } catch (error) {
       if (isStale(gen, ctrl)) return;
       failTurn(gen, ctrl, 'llm_error', FALLBACK_TURN_ERROR, error, turnId);
       return;
     }
     if (isStale(gen, ctrl)) return;
-    updateHistory(transcript, answer);
+    updateHistory(userContent, answer);
     await finishSpokenTurn(answer, gen, ctrl, turnId);
   };
 

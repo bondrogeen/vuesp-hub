@@ -3,7 +3,7 @@
     <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-[100px_300px_100px_100px] gap-4">
       <VTextField v-model="slaveID" v-bind="slaveIDAttrs" :label="t('modbus.slaveId')" />
 
-      <VSelect :model-value="codeLabel" :label="t('modbus.functionCode')" :items="functionOptions" @change="onFunction" />
+      <VSelect :model-value="codeLabel" :label="t('modbus.functionCode')" :items="functionOptions" hide-message @change="onFunction" />
 
       <VTextField v-model="address" v-bind="addressAttrs" :label="t('modbus.address')" />
 

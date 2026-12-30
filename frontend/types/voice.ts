@@ -42,15 +42,15 @@ export interface IVoiceSettingsSaveResponse {
 
 export type TVoiceSettingsSection = 'asr' | 'tts' | 'llm';
 
-export type TVoiceAsrSettingsPayload = Omit<IVoiceAsrSettings, 'apiKey' | 'hasApiKey'> & {
+export type TVoiceAsrSettingsPayload = Omit<IVoiceAsrSettings, 'apiKey' | 'hasApiKey' | 'apiKeyPreview'> & {
   apiKey: string | null;
 };
 
-export type TVoiceTtsSettingsPayload = Omit<IVoiceTtsSettings, 'apiKey' | 'hasApiKey'> & {
+export type TVoiceTtsSettingsPayload = Omit<IVoiceTtsSettings, 'apiKey' | 'hasApiKey' | 'apiKeyPreview'> & {
   apiKey: string | null;
 };
 
-export type TVoiceLlmSettingsPayload = Omit<IVoiceLlmSettings, 'apiKey' | 'hasApiKey'> & {
+export type TVoiceLlmSettingsPayload = Omit<IVoiceLlmSettings, 'apiKey' | 'hasApiKey' | 'apiKeyPreview'> & {
   apiKey: string | null;
 };
 
@@ -65,7 +65,7 @@ export interface IVoiceSettingsPayload {
 export interface IVoiceLabTtsRequest {
   text: string;
   provider: TVoiceTtsProvider;
-  url: string;
+  url?: string;
   model: string;
   voice: string;
   sampleRate: number;
@@ -77,11 +77,20 @@ export interface IVoiceLabAsrRequest {
   sampleRate: number;
   language: string;
   provider: TVoiceAsrProvider;
-  url: string;
+  url?: string;
   model: string;
   apiKey?: string;
   customWords?: string;
   replacements?: string;
+}
+
+export interface IVoicePiperPhonemizeStatus {
+  installed: boolean;
+  supported: boolean;
+  version: string;
+  platform: string;
+  path?: string;
+  license: string;
 }
 
 export interface IVoiceLabAsrResponse {
@@ -100,6 +109,20 @@ export interface IVoiceLabTtsMeta {
   durationSec: number;
 }
 
+export interface IVoiceLabLlmChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface IVoiceLabLlmChatRequest {
+  messages: IVoiceLabLlmChatMessage[];
+  llm: Record<string, unknown>;
+}
+
+export interface IVoiceLabLlmChatResponse {
+  content: string;
+}
+
 export interface IVoiceLabLlmModelsRequest {
   provider?: TVoiceLlmProvider;
   url?: string;
@@ -110,6 +133,7 @@ export interface IVoiceLabLlmModelsRequest {
 
 export interface IVoiceLabLlmModelsResponse {
   models: string[];
+  loaded?: string[];
 }
 
 export interface IVoiceLabAsrModelsRequest {
@@ -119,5 +143,15 @@ export interface IVoiceLabAsrModelsRequest {
 }
 
 export interface IVoiceLabAsrModelsResponse {
+  models: string[];
+}
+
+export interface IVoiceLabTtsModelsRequest {
+  provider?: TVoiceTtsProvider;
+  url?: string;
+  apiKey?: string | null;
+}
+
+export interface IVoiceLabTtsModelsResponse {
   models: string[];
 }
